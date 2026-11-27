@@ -594,7 +594,7 @@ public:
       if (!(s & WRITER) &&
           m_waiting_writers.load(std::memory_order_relaxed) == 0)
         continue;
-      if (park(s))
+      if (park_shared(s))
         spin = 0;
     }
   }
@@ -699,15 +699,42 @@ private:
   // parked first. False when it changed before the mark landed.
   bool park(u32 seen, const detail::sync_clock::time_point deadline =
                           detail::sync_clock::time_point::max()) noexcept {
-    if (!(seen & PARKED) && !m_state.compare_exchange_weak(
-                                seen, seen | PARKED, std::memory_order_relaxed,
-                                std::memory_order_relaxed))
+    if (!mark_parked(seen))
       return false;
+    sleep(seen, deadline);
+    return true;
+  }
+
+  // A reader also waits on m_waiting_writers, which m_state does not show: a
+  // writer may take and release the lock before the mark lands on the 0 it
+  // left, and then nobody wakes the reader. So it looks again once marked.
+  bool park_shared(u32 seen,
+                   const detail::sync_clock::time_point deadline =
+                       detail::sync_clock::time_point::max()) noexcept {
+    if (!mark_parked(seen))
+      return false;
+    if (m_state.load(std::memory_order_acquire) != (seen | PARKED))
+      return false;
+    if (!(seen & WRITER) &&
+        m_waiting_writers.load(std::memory_order_relaxed) == 0)
+      return false;
+    sleep(seen, deadline);
+    return true;
+  }
+
+  bool mark_parked(u32 seen) noexcept {
+    return (seen & PARKED) ||
+           m_state.compare_exchange_weak(seen, seen | PARKED,
+                                         std::memory_order_acquire,
+                                         std::memory_order_relaxed);
+  }
+
+  void sleep(const u32 seen,
+             const detail::sync_clock::time_point deadline) noexcept {
     if (deadline == detail::sync_clock::time_point::max())
       futex::wait(&m_state, seen | PARKED);
     else
       detail::futex_wait_until(&m_state, seen | PARKED, deadline);
-    return true;
   }
 
   // A timed writer waits as a reader does, without holding new readers back:
@@ -740,7 +767,7 @@ private:
       const u32 s = m_state.load(std::memory_order_relaxed);
       if ((s & WRITER) ||
           m_waiting_writers.load(std::memory_order_relaxed) != 0)
-        park(s, deadline);
+        park_shared(s, deadline);
     }
   }
 
