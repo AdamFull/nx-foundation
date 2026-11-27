@@ -1,5 +1,7 @@
 #include "math/math_test_util.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 using namespace math_test;
@@ -151,4 +153,22 @@ TEST_CASE("math vector: 16-bit floats") {
   for (uint32_t h = 0; h <= 0xffffu; ++h)
     wrong += f32tof16(f16tof32(uint16_t(h))) != h;
   CHECK(wrong == 0);
+}
+
+TEST_CASE("math vector: the standard find, count and remove take vectors of "
+          "any size") {
+  const std::array<int3, 3> threes{int3(1, 2, 3), int3(4, 5, 6), int3(4, 5, 6)};
+  CHECK(std::find(threes.begin(), threes.end(), int3(4, 5, 6)) ==
+        threes.begin() + 1);
+  CHECK(std::count(threes.begin(), threes.end(), int3(4, 5, 6)) == 2);
+  std::array<int4, 3> fours{int4(1), int4(2), int4(1)};
+  CHECK(std::remove(fours.begin(), fours.end(), int4(2)) == fours.begin() + 2);
+  const std::array<vec<uint8_t, 3>, 2> bytes{vec<uint8_t, 3>(uint8_t(1)),
+                                             vec<uint8_t, 3>(uint8_t(2))};
+  CHECK(std::find(bytes.begin(), bytes.end(), vec<uint8_t, 3>(uint8_t(2))) ==
+        bytes.begin() + 1);
+  const std::array<vec<int64_t, 2>, 2> wide{vec<int64_t, 2>(int64_t(1)),
+                                            vec<int64_t, 2>(int64_t(2))};
+  CHECK(std::find(wide.begin(), wide.end(), vec<int64_t, 2>(int64_t(3))) ==
+        wide.end());
 }

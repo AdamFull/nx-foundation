@@ -28,7 +28,10 @@ template <class T> struct vec<T, 2> {
 
   constexpr T &operator[](int i) { return i == 0 ? x : y; }
   constexpr const T &operator[](int i) const { return i == 0 ? x : y; }
-  constexpr bool operator==(const vec &) const = default;
+  // Written out, not defaulted: a defaulted == makes a vector of integers
+  // bitwise comparable, and MSVC 14.52 then sends std::find, count and
+  // remove down a vectorized path that rejects any size but 1, 2, 4 or 8.
+  constexpr bool operator==(const vec &o) const { return x == o.x && y == o.y; }
 
   constexpr vec yx() const { return {y, x}; }
 
@@ -53,7 +56,9 @@ template <class T> struct vec<T, 3> {
   constexpr const T &operator[](int i) const {
     return i == 0 ? x : i == 1 ? y : z;
   }
-  constexpr bool operator==(const vec &) const = default;
+  constexpr bool operator==(const vec &o) const {
+    return x == o.x && y == o.y && z == o.z;
+  }
 
   constexpr vec<T, 2> xy() const { return {x, y}; }
   constexpr vec<T, 2> xz() const { return {x, z}; }
@@ -88,7 +93,9 @@ template <class T> struct vec<T, 4> {
   constexpr const T &operator[](int i) const {
     return i == 0 ? x : i == 1 ? y : i == 2 ? z : w;
   }
-  constexpr bool operator==(const vec &) const = default;
+  constexpr bool operator==(const vec &o) const {
+    return x == o.x && y == o.y && z == o.z && w == o.w;
+  }
 
   constexpr vec<T, 2> xy() const { return {x, y}; }
   constexpr vec<T, 2> zw() const { return {z, w}; }
