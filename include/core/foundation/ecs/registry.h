@@ -219,11 +219,22 @@ public:
     return true;
   }
 
+  // Each entity leaves the pool before the next one is told, so a callback
+  // that removes or destroys entities here tells each of them once.
   void clear(registry_type &reg) override {
     if (!m_on_destroy.empty()) {
-      for (usize i = m_set.size(); i-- > 0;)
-        if (i < m_set.size())
-          m_on_destroy.fire(reg, m_set.entities()[i]);
+      while (m_set.size() != 0) {
+        const Entity e = m_set.entities()[m_set.size() - 1];
+        m_removing.push_back(e);
+        try {
+          m_on_destroy.fire(reg, e);
+        } catch (...) {
+          m_removing.pop_back();
+          throw;
+        }
+        m_removing.pop_back();
+        m_set.erase(e);
+      }
     }
     m_set.clear();
     reg.bump_generation(component_id_of<T>());

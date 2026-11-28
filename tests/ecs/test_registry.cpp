@@ -1671,6 +1671,42 @@ TEST_CASE("ecs: an on_destroy callback may destroy its own entity") {
   CHECK(f.reg.alive(d));
 }
 
+TEST_CASE("ecs: clear tells each entity once when callbacks remove others") {
+  fixture f;
+  std::vector<entity_t> told;
+  std::vector<entity_t> made;
+  f.reg.on_destroy<Position>([&](reg_t &r, entity_t e) {
+    told.push_back(e);
+    r.destroy(e);
+    for (const entity_t other : made)
+      if (other != e && r.alive(other) && r.all_of<Position>(other)) {
+        r.remove<Position>(other);
+        break;
+      }
+  });
+  for (int i = 0; i < 9; ++i) {
+    made.push_back(f.reg.create());
+    f.reg.emplace<Position>(made.back(), Position{});
+  }
+
+  f.reg.clear<Position>();
+
+  CHECK(told.size() == made.size());
+  for (const entity_t e : made)
+    CHECK(std::count(told.begin(), told.end(), e) == 1);
+
+  told.clear();
+  made.clear();
+  for (int i = 0; i < 5; ++i) {
+    made.push_back(f.reg.create());
+    f.reg.emplace<Position>(made.back(), Position{});
+  }
+  f.reg.clear();
+  CHECK(told.size() == made.size());
+  for (const entity_t e : made)
+    CHECK(std::count(told.begin(), told.end(), e) == 1);
+}
+
 TEST_CASE("ecs: emplace returns the component where callbacks left it") {
   fixture f;
   bool adding = false;
