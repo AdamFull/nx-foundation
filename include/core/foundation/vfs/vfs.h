@@ -230,7 +230,8 @@ make_zip_device(nx::blob<u8> zip_data, path_view archive_subdir = {},
 /// Enciphers in place the stored bytes of each entry of the archive at
 /// @p zip_path that @p cipher, admitted with its directory and cipher entry,
 /// names. For the tool that wrote the archive, once: a second pass
-/// deciphers.
+/// deciphers. A failure part way leaves the file part converted, so run it on
+/// an archive not yet published and rename it into place after.
 [[nodiscard]] io_result<void> encipher_zip(path_view zip_path,
                                            ZipCipher &cipher);
 
