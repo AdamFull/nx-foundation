@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <string>
@@ -136,6 +137,12 @@ void print_usage(const char *argv0) {
       argv0);
 }
 
+// A machine without a GPU, slangc or a fixture skips the cases that need
+// them; a run that must prove they pass sets this.
+bool strict_skips() {
+  const char *const value = std::getenv("NX2D_TEST_STRICT");
+  return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+}
 }
 
 int run(int argc, char **argv) {
@@ -218,6 +225,10 @@ int run(int argc, char **argv) {
 
   if (failed != 0)
     return 1;
+  if (skipped_count != 0 && strict_skips()) {
+    std::printf("NX2D_TEST_STRICT: a skipped case fails the run\n");
+    return 1;
+  }
   if (skipped_count == ran)
     return SKIP_EXIT_CODE;
   return 0;
