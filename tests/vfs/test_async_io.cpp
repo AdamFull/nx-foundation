@@ -770,6 +770,27 @@ TEST_CASE("async vfs: writes and removals of one path run in the order asked, "
   CHECK(stats.removals == 1u);
 }
 
+TEST_CASE("async vfs: two spellings of one path are ordered as one") {
+  vfs_fixture::scoped_vfs guard;
+  GatedDevice *const device = nx::allocate<GatedDevice>();
+  REQUIRE(nx::vfs::mount("/save", device).valid());
+  nx::vfs::AsyncIoService io(io_workers(), {.max_concurrent_requests = 3});
+
+  auto first = io.write("/save/gated.bin", text("1"));
+  REQUIRE(wait_for_flag(device->holding));
+  auto second = io.write("/save//./gated.bin", text("2"));
+  auto other = io.write("/save/other.bin", text("x"));
+  CHECK(other.get());
+  CHECK(device->log() == nx::vector<nx::string>{"w:other.bin:x"});
+
+  device->release.store(true, std::memory_order_release);
+  CHECK(first.get());
+  CHECK(second.get());
+  CHECK(device->log() == nx::vector<nx::string>{"w:other.bin:x",
+                                                "w:gated.bin:1",
+                                                "w:gated.bin:2"});
+}
+
 TEST_CASE("async vfs: a write to a host mount replaces the file whole and a "
           "listing sees it") {
   vfs_fixture::scoped_vfs guard;

@@ -346,15 +346,20 @@ future<io_result<void>> AsyncIoService::submit_change(const path_view path,
   if (!result.valid())
     return {};
   const workload_ticket ticket = m_workload.submit();
-  nx::string key(path.native());
+  // Changes are ordered per file, so every spelling of one shares a key.
+  nx::string asked(path.native());
+  nx::string key = detail::canon_vpath(path);
+  if (key.empty())
+    key = asked;
   nx::detail::task_fn job{[this, source = std::move(source), ticket, key,
+                           asked = std::move(asked),
                            cancellation = std::move(request.cancellation),
                            change = std::move(change)]() mutable {
     fiber::run_blocking([&] {
       try {
         source.set_value(
             measure_workload(m_workload, ticket, cancellation,
-                             [&] { return change(path_view(key.view())); }));
+                             [&] { return change(path_view(asked.view())); }));
       } catch (const task_cancelled &) {
         source.set_cancelled();
       } catch (...) {
