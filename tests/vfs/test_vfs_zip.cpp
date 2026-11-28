@@ -712,6 +712,7 @@ struct Verdicts {
   std::string signature;
   std::map<std::string, nx::vector<vfs::ZipDigest>> digests;
   u32 block_bytes = 16;
+  u64 max_signature = 1u << 20;
 };
 
 class TestVerifier final : public vfs::ZipVerifier {
@@ -720,6 +721,9 @@ public:
 
   [[nodiscard]] nx::string_view signature_entry() const noexcept override {
     return "sig.bin";
+  }
+  [[nodiscard]] u64 max_signature_bytes() const noexcept override {
+    return m_verdicts.max_signature;
   }
   [[nodiscard]] bool admit(const std::span<const vfs::ZipDirectoryEntry> dir,
                            const std::span<const u8> signature) override {
@@ -804,6 +808,43 @@ TEST_CASE("vfs zip verifier admits with the directory and signature") {
                                    nx::make_unique<TestVerifier>(refused))
                   .has_value());
   CHECK(refused.admitted);
+}
+
+TEST_CASE("vfs zip verifier refuses a signature over its cap unread") {
+  temp_dir dir("zipverify");
+  Verdicts verdicts;
+  verdicts.max_signature = 5;
+  const nx::string zip = verified_zip(dir, verdicts);
+  CHECK_FALSE(vfs::make_zip_device(zip.view(), {},
+                                   nx::make_unique<TestVerifier>(verdicts))
+                  .has_value());
+  CHECK_FALSE(verdicts.admitted);
+
+  Verdicts exact;
+  exact.max_signature = 6;
+  CHECK(vfs::make_zip_device(verified_zip(dir, exact).view(), {},
+                             nx::make_unique<TestVerifier>(exact))
+            .has_value());
+  CHECK(exact.signature == "SIGNED");
+}
+
+TEST_CASE("vfs zip refuses an archive that names an entry twice") {
+  temp_dir dir("zipdup");
+  const nx::string twice = dir.file("twice.zip");
+  REQUIRE(make_zip(twice, {{"a.txt", "FIRST", vfs::ZipCompression::Store},
+                           {"a.txt", "SECOND", vfs::ZipCompression::Store}}));
+  CHECK_FALSE(vfs::make_zip_device(twice.view()).has_value());
+
+  const nx::string signed_twice = dir.file("signed_twice.zip");
+  REQUIRE(
+      make_zip(signed_twice, {{"a.txt", "A", vfs::ZipCompression::Store},
+                              {"sig.bin", "ONE", vfs::ZipCompression::Store},
+                              {"sig.bin", "TWO", vfs::ZipCompression::Store}}));
+  Verdicts verdicts;
+  CHECK_FALSE(vfs::make_zip_device(signed_twice.view(), {},
+                                   nx::make_unique<TestVerifier>(verdicts))
+                  .has_value());
+  CHECK_FALSE(verdicts.admitted);
 }
 
 TEST_CASE("vfs zip verifier streams checked blocks and seeks") {

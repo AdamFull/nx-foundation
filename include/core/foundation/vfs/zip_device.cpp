@@ -648,15 +648,21 @@ private:
         std::optional<ZipDirectoryEntry> record = directory_entry(*info);
         if (!record)
           return Indexed::Damaged;
-        if (!signature.empty() && name == signature)
+        if (!signature.empty() && name == signature) {
+          if (signature_size)
+            return Indexed::Damaged;
           signature_size = record->uncompressed_size;
-        if (!cipher_name.empty() && name == cipher_name)
+        }
+        if (!cipher_name.empty() && name == cipher_name) {
+          if (cipher_size)
+            return Indexed::Damaged;
           cipher_size = record->uncompressed_size;
+        }
         directory.push_back(std::move(*record));
       }
       if ((signature.empty() || name != signature) &&
-          (cipher_name.empty() || name != cipher_name))
-        index_entry(*info);
+          (cipher_name.empty() || name != cipher_name) && !index_entry(*info))
+        return Indexed::Damaged;
       e = mz_zip_reader_goto_next_entry(r);
     }
     if (e != MZ_END_OF_LIST)
@@ -675,8 +681,8 @@ private:
     if (verifier) {
       nx::blob<u8> signature_bytes;
       if (signature_size) {
-        auto bytes =
-            read_named(signature, *signature_size, nx::cast<u64>(0x7fffffff));
+        auto bytes = read_named(signature, *signature_size,
+                                verifier->max_signature_bytes());
         if (!bytes)
           return Indexed::Damaged;
         signature_bytes = std::move(*bytes);
@@ -708,25 +714,31 @@ private:
 
   /// Indexes an entry under its canonical name. One that names anything else,
   /// such as "../x" or "a//b", is left out: it is not a path the VFS can ask
-  /// for, and listing it would hand callers a name that climbs out.
-  void index_entry(const mz_zip_file &info) {
+  /// for, and listing it would hand callers a name that climbs out. False
+  /// for a name indexed already, which would shadow the entry checked first.
+  [[nodiscard]] bool index_entry(const mz_zip_file &info) {
     const nx::string_view full(info.filename);
     nx::string_view rel;
     if (!strip_subdir(full, rel) || rel.empty())
-      return;
+      return true;
     const bool is_dir = rel.back() == '/';
     const nx::string_view name = is_dir ? rel.substr(0, rel.size() - 1) : rel;
     nx::string key = canon_rel(path_view(name));
     if (key.empty())
-      return;
+      return true;
     if (key.view() != name) {
       nx::logw(log_vfs, "vfs: zip entry '{}' is not a plain path; skipped",
                full);
-      return;
+      return true;
+    }
+    if (m_index.find(key) != m_index.end()) {
+      nx::logw(log_vfs, "vfs: zip entry '{}' appears twice", full);
+      return false;
     }
     const i64 sz = info.uncompressed_size;
     m_index[std::move(key)] =
         ZipEntry{.size = nx::cast<u64>(sz < 0 ? 0 : sz), .is_dir = is_dir};
+    return true;
   }
 
   [[nodiscard]] bool strip_subdir(const nx::string_view full,

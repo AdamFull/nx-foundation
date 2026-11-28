@@ -160,6 +160,9 @@ public:
   /// The entry admit() is given, by its name in the archive; empty for none.
   /// The device does not list it or read it out.
   [[nodiscard]] virtual nx::string_view signature_entry() const noexcept = 0;
+  /// The largest signature entry the device reads; a larger one refuses the
+  /// mount before any of it is read.
+  [[nodiscard]] virtual u64 max_signature_bytes() const noexcept = 0;
   /// Once, before the device exists: the whole directory in order and that
   /// entry's bytes, empty when the archive has none. False refuses the mount.
   [[nodiscard]] virtual bool admit(std::span<const ZipDirectoryEntry> directory,

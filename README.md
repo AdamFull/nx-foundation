@@ -262,12 +262,15 @@ paths.
 `ZipWriter` creates or appends archives (`Store`, `Deflate`, `Zstd`; one
 writer). `read_zip_directory` lists the central directory. A ZIP device
 takes optional owner policies; foundation only hashes and holds no key.
+An archive that names one entry twice does not mount.
 
 - `ZipVerifier` decides once, from the whole directory and the entry it
   names, whether the archive mounts, then gives the SHA-256 of each block of
   an entry. No byte that does not match is handed out; a stream checks one
   block at a time, so a seek reads one block, and a mismatch fails the read
   as a bad CRC does.
+  The entry it names is read only up to `max_signature_bytes()`; a larger
+  one, or a second, refuses the mount.
 - `ZipCipher` names the entries whose stored (compressed) bytes are
   enciphered and applies their keystream below minizip, before
   decompression, CRC or verifier. A keystream is its own inverse and any
