@@ -44,6 +44,18 @@ void report_failure(const char *file, int line, const char *macro,
                     const char *expr, const std::string &decomposed);
 void report_success();
 
+/// A build that says it made a test's inputs (NXTEST_INPUTS_BUILT) fails a
+/// test that finds them missing instead of skipping it.
+[[noreturn]] inline void report_unbuilt(const char *file, const int line,
+                                        const char *reason) {
+#if defined(NXTEST_INPUTS_BUILT) && NXTEST_INPUTS_BUILT
+  report_failure(file, line, "SKIP_UNBUILT", reason, "");
+  throw require_failed{};
+#else
+  report_skip(file, line, reason);
+#endif
+}
+
 void push_subcase(const char *name);
 void pop_subcase();
 
@@ -339,6 +351,9 @@ struct subcase_scope {
 #define FAIL(msg) ::nxtest::report_failure(__FILE__, __LINE__, "FAIL", msg, "")
 
 #define SKIP(reason) ::nxtest::report_skip(__FILE__, __LINE__, reason)
+/// A skip for an input the build makes, such as compiled shaders.
+#define SKIP_UNBUILT(reason)                                                   \
+  ::nxtest::report_unbuilt(__FILE__, __LINE__, reason)
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
