@@ -141,8 +141,11 @@ private:
       DWORD transferred = 0;
       ULONG_PTR key = 0;
       OVERLAPPED *overlapped = nullptr;
+      // A submission or shutdown posts a wake; only a read in flight needs
+      // the timeout, to notice its cancellation.
       const BOOL ok = ::GetQueuedCompletionStatus(
-          m_port, &transferred, &key, &overlapped, COMPLETION_POLL_MS);
+          m_port, &transferred, &key, &overlapped,
+          m_active.empty() ? INFINITE : COMPLETION_POLL_MS);
       if (overlapped == nullptr)
         continue;
 
