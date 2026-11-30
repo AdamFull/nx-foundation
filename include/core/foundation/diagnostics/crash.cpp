@@ -171,7 +171,7 @@ struct State {
   u64 started_ns = 0;
   u64 started_wall_ns = 0;
   u32 pid = 0;
-  bool minidump = false;
+  std::atomic<bool> minidump{false};
   bool minidump_full = false;
 
   char last_report[PATH_CAPACITY] = {};
@@ -538,7 +538,7 @@ const char *exception_name(const DWORD code) noexcept {
 void write_dump(EXCEPTION_POINTERS *const pointers,
                 const DWORD thread_id) noexcept {
   State &s = state();
-  if (!s.minidump || g_write_dump == nullptr)
+  if (!s.minidump.load(std::memory_order_relaxed) || g_write_dump == nullptr)
     return;
 
   const HANDLE file = create_for_writing(s.dump_path);
@@ -697,7 +697,7 @@ void write_report(const Request &request) noexcept {
     write_runtime(out);
     out.nl();
     out.text(s.preamble, s.preamble_length);
-    if (s.minidump && g_write_dump != nullptr) {
+    if (s.minidump.load(std::memory_order_relaxed) && g_write_dump != nullptr) {
       out.text("minidump     : ");
       out.text(s.dump_path);
       out.nl();
@@ -904,7 +904,7 @@ bool install(const Config &config) {
       nx::cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::system_clock::now().time_since_epoch())
                         .count());
-  s.minidump = config.minidump;
+  s.minidump.store(config.minidump, std::memory_order_relaxed);
   s.minidump_full = config.minidump_full_memory;
 
   s.directory_length = copy_into(s.directory, PATH_CAPACITY, where);
@@ -950,6 +950,10 @@ void shutdown() {
 
 bool installed() noexcept {
   return state().installed.load(std::memory_order_acquire);
+}
+
+void set_minidump(const bool enabled) noexcept {
+  state().minidump.store(enabled, std::memory_order_relaxed);
 }
 
 string_view directory() noexcept {
@@ -1266,7 +1270,7 @@ void report_hang(const u64 stalled_ms) noexcept {
     write_runtime(out);
     out.nl();
     out.text(s.preamble, s.preamble_length);
-    if (s.minidump && g_write_dump != nullptr) {
+    if (s.minidump.load(std::memory_order_relaxed) && g_write_dump != nullptr) {
       out.text("minidump     : ");
       out.text(s.dump_path);
       out.nl();

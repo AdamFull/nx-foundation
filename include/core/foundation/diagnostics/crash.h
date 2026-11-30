@@ -29,6 +29,8 @@ bool install(const Config &config = {});
 void shutdown();
 
 [[nodiscard]] bool installed() noexcept;
+/// Whether a later crash also writes a memory dump, as Config::minidump.
+void set_minidump(bool enabled) noexcept;
 
 [[nodiscard]] string_view directory() noexcept;
 
