@@ -501,10 +501,12 @@ void attach_drain_pool(thread_pool &pool) {
 
 void detach_drain_pool(thread_pool &pool) {
   Logger &l = logger();
-  scoped_lock lock(l.pool_mutex);
-  if (l.pool.load(std::memory_order_relaxed) != &pool)
-    return;
-  l.pool.store(nullptr, std::memory_order_seq_cst);
+  {
+    scoped_lock lock(l.pool_mutex);
+    if (l.pool.load(std::memory_order_relaxed) != &pool)
+      return;
+    l.pool.store(nullptr, std::memory_order_seq_cst);
+  }
   while (l.submitting.load(std::memory_order_seq_cst) != 0)
     this_thread::yield();
   fiber::wait(l.draining);

@@ -711,6 +711,41 @@ TEST_CASE("log: with a pool attached, a pool job writes the records") {
       CHECK(e.writer_id != self);
 }
 
+TEST_CASE("log: detaching the pool waits for a drain job that is writing") {
+  init_quiet();
+  nx::thread_pool pool(
+      nx::thread_pool::config{.thread_count = 2, .adopt_main_thread = true});
+  // The drain job writes under the logger's OS locks, so the sink spins
+  // rather than waiting on anything that suspends.
+  struct held_sink final : nx::log::Sink {
+    std::atomic<bool> writing{false};
+    std::atomic<bool> release{false};
+    std::atomic<int> written{0};
+    void write(const nx::log::Record &) override {
+      writing.store(true);
+      while (!release.load())
+        nx::this_thread::yield();
+      written.fetch_add(1);
+    }
+    void flush() override {}
+  };
+  held_sink &sink = *nx::allocate<held_sink>();
+  nx::log::add_sink(&sink);
+  nx::log::attach_drain_pool(pool);
+
+  nx::logi("held");
+  while (!sink.writing.load())
+    nx::this_thread::yield();
+  nx::thread releaser([&sink] {
+    nx::this_thread::sleep_for(50ms);
+    sink.release.store(true);
+  });
+  nx::log::detach_drain_pool(pool);
+  CHECK(sink.written.load() == 1);
+  releaser.join();
+  nx::log::remove_sink(&sink);
+}
+
 TEST_CASE("log: detaching the pool leaves nothing queued, in order") {
   init_quiet();
   constexpr int threads = 4;
