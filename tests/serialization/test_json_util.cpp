@@ -75,6 +75,14 @@ TEST_CASE("json util: vectors round-trip through write and read") {
   CHECK(q.w == 4.f);
 }
 
+TEST_CASE("json util: a vector writes reals, an f32 as its shortest decimal") {
+  struct Size {
+    u32 x = 16, y = 9;
+  };
+  CHECK(nx::json::write(nx::json::write_vec2(Vec2{0.7f, 1.6f})) == "[0.7,1.6]");
+  CHECK(nx::json::write(nx::json::write_vec2(Size{})) == "[16.0,9.0]");
+}
+
 TEST_CASE("json util: a version at or below the reader's is accepted") {
   CHECK(nx::json::version_ok(doc(R"({ "version": 1 })"), 1));
   CHECK(nx::json::version_ok(doc(R"({ "version": 1 })"), 2));

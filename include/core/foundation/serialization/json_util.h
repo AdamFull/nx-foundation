@@ -80,27 +80,35 @@ template <class V>
   return read_vec4(owner[key], fallback);
 }
 
+/// A vector's component as a real; an f32 keeps its shortest decimal.
+template <class T> [[nodiscard]] value vec_component(const T x) {
+  if constexpr (std::is_same_v<T, f32>)
+    return value(x);
+  else
+    return value(cast<f64>(x));
+}
+
 template <class V> [[nodiscard]] value write_vec2(const V &v) {
   value a = value::make_array();
-  a.push_back(value(cast<f64>(v.x)));
-  a.push_back(value(cast<f64>(v.y)));
+  a.push_back(vec_component(v.x));
+  a.push_back(vec_component(v.y));
   return a;
 }
 
 template <class V> [[nodiscard]] value write_vec3(const V &v) {
   value a = value::make_array();
-  a.push_back(value(cast<f64>(v.x)));
-  a.push_back(value(cast<f64>(v.y)));
-  a.push_back(value(cast<f64>(v.z)));
+  a.push_back(vec_component(v.x));
+  a.push_back(vec_component(v.y));
+  a.push_back(vec_component(v.z));
   return a;
 }
 
 template <class V> [[nodiscard]] value write_vec4(const V &v) {
   value a = value::make_array();
-  a.push_back(value(cast<f64>(v.x)));
-  a.push_back(value(cast<f64>(v.y)));
-  a.push_back(value(cast<f64>(v.z)));
-  a.push_back(value(cast<f64>(v.w)));
+  a.push_back(vec_component(v.x));
+  a.push_back(vec_component(v.y));
+  a.push_back(vec_component(v.z));
+  a.push_back(vec_component(v.w));
   return a;
 }
 

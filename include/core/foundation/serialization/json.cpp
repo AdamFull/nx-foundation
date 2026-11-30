@@ -1212,4 +1212,17 @@ nx::string write(const value &v, const write_options &options) {
   return out;
 }
 
+f64 shortest_real(const f32 v) noexcept {
+  char buf[32];
+  const auto written = std::to_chars(buf, buf + sizeof(buf), v);
+  f64 read = 0.0;
+  // A decimal read as f64 and then narrowed rounds twice; keep it only when
+  // that still lands on v.
+  if (written.ec != std::errc{} ||
+      number::parse_f64(buf, written.ptr, read).ec != std::errc{} ||
+      static_cast<f32>(read) != v)
+    return static_cast<f64>(v);
+  return read;
+}
+
 } // namespace nx::json

@@ -69,6 +69,11 @@ class value;
 
 struct member;
 
+/// The f64 that @p v's shortest decimal reads as, so 0.7f writes as 0.7 and
+/// still reads back as 0.7f; widened exactly for a value that has no such
+/// decimal, as NaN.
+[[nodiscard]] f64 shortest_real(f32 v) noexcept;
+
 using array = vector<value>;
 using object = vector<member>;
 
@@ -97,7 +102,10 @@ public:
   template <typename T>
     requires std::is_floating_point_v<T>
   value(T v) noexcept : m_type(type::real) {
-    m_u.real = static_cast<f64>(v);
+    if constexpr (std::is_same_v<T, f32>)
+      m_u.real = shortest_real(v);
+    else
+      m_u.real = static_cast<f64>(v);
   }
 
   value(const char *s) : value(string_view(s)) {}

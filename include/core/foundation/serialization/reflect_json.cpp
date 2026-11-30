@@ -60,6 +60,15 @@ void store_real(void *p, const u32 size, const f64 value) noexcept {
   std::memcpy(p, &value, sizeof(f64));
 }
 
+[[nodiscard]] value real_value(const void *p, const u32 size) noexcept {
+  if (size == sizeof(f32)) {
+    f32 v;
+    std::memcpy(&v, p, sizeof(f32));
+    return value(v);
+  }
+  return value(load_real(p, size));
+}
+
 [[nodiscard]] i64 load_enum(const type_info &t, const void *p) noexcept {
   return t.enumeration->is_signed ? load_signed(p, t.size)
                                   : static_cast<i64>(load_unsigned(p, t.size));
@@ -106,7 +115,7 @@ value write_value(const type_info &t, const void *p, const write_mode mode) {
   case type_kind::unsigned_integer:
     return value(load_unsigned(p, t.size));
   case type_kind::floating:
-    return value(load_real(p, t.size));
+    return real_value(p, t.size);
   case type_kind::string:
     return value(*static_cast<const string *>(p));
   case type_kind::id:
@@ -115,7 +124,7 @@ value write_value(const type_info &t, const void *p, const write_mode mode) {
     const auto *in = static_cast<const f32 *>(p);
     value a = value::make_array();
     for (u32 i = 0; i < t.components(); ++i)
-      a.push_back(value(static_cast<f64>(in[i])));
+      a.push_back(value(in[i]));
     return a;
   }
   case type_kind::enumeration: {

@@ -5,6 +5,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <string>
@@ -703,6 +704,37 @@ TEST_CASE("json::write: reals keep their type across a round trip") {
   CHECK(js::write(js::value(1.0 / 3.0), {.real_precision = 3}) == "0.333");
 }
 
+TEST_CASE("json::write: an f32 writes as its shortest decimal") {
+  CHECK(js::write(js::value(0.7f)) == "0.7");
+  CHECK(js::write(js::value(1.6f)) == "1.6");
+  CHECK(js::write(js::value(0.3f)) == "0.3");
+  CHECK(js::write(js::value(1.0f)) == "1.0");
+  CHECK(js::write(js::value(-0.0f)) == "-0.0");
+  CHECK(js::write(js::value(std::numeric_limits<f32>::denorm_min())) ==
+        "1e-45");
+  CHECK(js::write(js::value(std::numeric_limits<f32>::max())) ==
+        "3.4028235e+38");
+  CHECK(js::write(js::value(std::numeric_limits<f32>::quiet_NaN())) == "null");
+  CHECK(js::value(0.7f) == ok("0.7"));
+
+  // Every 9973rd finite bit pattern of each sign, subnormals included.
+  for (const u32 sign : {0u, 0x80000000u}) {
+    for (u32 bits = 0; bits < 0x7F800000u; bits += 9973u) {
+      f32 v;
+      const u32 pattern = bits | sign;
+      std::memcpy(&v, &pattern, sizeof(v));
+      char buf[32];
+      const auto end = std::to_chars(buf, buf + sizeof(buf), v).ptr;
+      std::string want(buf, end);
+      if (want.find_first_of(".e") == std::string::npos)
+        want += ".0";
+      const nx::string text = js::write(js::value(v));
+      REQUIRE(std::string(text.data(), text.size()) == want);
+      REQUIRE(static_cast<f32>(ok(text.view()).as_double()) == v);
+    }
+  }
+}
+
 TEST_CASE("json::write: strings are escaped correctly") {
   CHECK(js::write(js::value("a\"b")) == R"("a\"b")");
   CHECK(js::write(js::value("a\\b")) == R"("a\\b")");
@@ -1124,4 +1156,23 @@ TEST_CASE("json reflect: an integer the field cannot hold leaves it alone") {
   CHECK(n.small == 255);
   CHECK(n.tiny == -128);
   CHECK(n.shade == Shade::Dark);
+}
+
+namespace json_reflect_reals {
+
+struct Reals {
+  f32 single = 0.7f;
+  f64 twice = 0.1;
+};
+
+} // namespace json_reflect_reals
+
+TEST_CASE("json reflect: an f32 field writes as its shortest decimal") {
+  const js::value written = nx::json::write_fields(
+      json_reflect_reals::Reals{}, nx::json::write_mode::every_field);
+  CHECK(js::write(written) == R"({"single":0.7,"twice":0.1})");
+  json_reflect_reals::Reals back{.single = 0.f, .twice = 0.0};
+  nx::json::read_fields(written, back);
+  CHECK(back.single == 0.7f);
+  CHECK(back.twice == 0.1);
 }
