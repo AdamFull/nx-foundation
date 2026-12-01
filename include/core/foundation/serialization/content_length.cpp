@@ -4,6 +4,7 @@ namespace nx {
 namespace {
 
 constexpr nx::string_view LENGTH = "Content-Length:";
+constexpr nx::string_view TYPE = "Content-Type:";
 constexpr nx::string_view LINE_END = "\r\n";
 constexpr nx::string_view HEADER_END = "\r\n\r\n";
 
@@ -56,11 +57,16 @@ ContentLengthFrame content_length_frame(const nx::string_view buffered,
       line_end = header_end;
     const nx::string_view line =
         buffered.substr(line_start, line_end - line_start);
+    // Only the two LSP fields are accepted: an HTTP request a browser sends
+    // to a loopback port starts with a request line and carries Host, so it
+    // never frames as a message.
     if (line.starts_with(LENGTH)) {
       if (found ||
           !parse_length(line.substr(LENGTH.size()), max_body, body_size))
         return {ContentLengthStatus::Invalid};
       found = true;
+    } else if (!line.starts_with(TYPE)) {
+      return {ContentLengthStatus::Invalid};
     }
     if (line_end == header_end)
       break;

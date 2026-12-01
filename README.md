@@ -429,6 +429,9 @@ frames read back joined.
 `content_length_frame(buffered, max_body, max_header = 8 KiB)`
 (`serialization/content_length.h`) finds one LSP-style message in the bytes
 so far: `Incomplete`, `Ready` (body offset, size, consumed) or `Invalid`.
+The header holds exactly one `Content-Length` and optionally `Content-Type`;
+any other line is `Invalid`, so an HTTP request sent to a loopback service
+(a web page's `fetch`) never frames as a message.
 
 ## Reflection
 
