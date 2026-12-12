@@ -90,6 +90,7 @@ set(NX_FOUNDATION_HEADERS
   core/random.h
   core/result.h
   core/scope_guard.h
+  core/aes128.h
   core/sha256.h
   core/time.h
   core/type_index.h
@@ -215,6 +216,7 @@ set(NX_FOUNDATION_SOURCES
   core/foundation.cpp
   core/noise.cpp
   core/random.cpp
+  core/aes128.cpp
   core/sha256.cpp
   fibers/context.cpp
   fibers/scheduler.cpp

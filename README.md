@@ -69,7 +69,7 @@ nxtest (`tests/framework/nxtest.h`, target `nx::test`) is the test framework:
 
 | Folder (under `include/core/foundation/`) | Scope |
 | --- | --- |
-| `core/` | Detection macros (`config.h`, cheap to include), allocators and primitives: `foundation.h`, `handle.h`, `hash.h`, `result.h`, `scope_guard.h`, `callable.h`, `enum.h`, `random.h`, `sha256.h`, `time.h`, `fixed.h`, `fixed_step.h`, `noise.h`, `type_index.h`. |
+| `core/` | Detection macros (`config.h`, cheap to include), allocators and primitives: `foundation.h`, `handle.h`, `hash.h`, `result.h`, `scope_guard.h`, `callable.h`, `enum.h`, `random.h`, `aes128.h`, `sha256.h`, `time.h`, `fixed.h`, `fixed_step.h`, `noise.h`, `type_index.h`. |
 | `containers/` | Container types. |
 | `strings/` | UTF-8 string and view, formatting, base64, interned ids. |
 | `fibers/` | Context switching, fiber stacks, the fiber scheduler and its primitives. |
@@ -514,6 +514,7 @@ world.destroy(e); // detaches children by default; see destroy_policy
 | `nx::scope_guard` / `nx::scoped_value` | `core/scope_guard.h` | An action on scope exit unless dismissed (`scoped_exit()`, `NX_DEFER { ... };`); a value replaced and restored, nesting correctly. |
 | `nx::guid` | `core/random.h` | A 128-bit UUID: parse, format, compare, hash; `nx::rng::guid()` makes one. |
 | `nx::rng` | `core/random.h` | Pcg, Xoshiro256 or Splitmix64, the same stream for a seed on every platform. A default `rng` is Pcg seeded with 0 and repeats every run. Secrets come from `nx::os::random_bytes`. |
+| `nx::aes128_ctr` | `core/aes128.h` | AES-128 in counter mode, eight blocks at a time on AES-NI or ARMv8 AES; it returns false on a CPU without them, and the caller falls back to its own cipher. |
 | `nx::sha256` | `core/sha256.h` | SHA-256 for identities and checks such as PKCE, not passwords; SHA-NI or ARMv8 SHA2 where the CPU has them (`cpuid`, `getauxval`, always on Apple, `IsProcessorFeaturePresent`). |
 | `nx::duration` / `nx::timestamp` / `nx::stopwatch` | `core/time.h` | Nanosecond spans, monotonic points, a stopwatch, `scoped_micros`. |
 | `nx::fixed` | `core/fixed.h` | Q16.16 whose overflow wraps as defined behaviour, so rollback peers compute the same bits. |

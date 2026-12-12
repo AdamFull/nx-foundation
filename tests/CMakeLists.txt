@@ -68,6 +68,7 @@ set(NX_FOUNDATION_TEST_SOURCES
   core/test_callable.cpp
   core/test_noise.cpp
   core/test_random.cpp
+  core/test_aes128.cpp
   core/test_sha256.cpp
   core/test_time.cpp
   core/test_fixed_step.cpp
