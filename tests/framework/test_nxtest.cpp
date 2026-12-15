@@ -58,3 +58,11 @@ TEST_CASE("nxtest: a move-only temporary compares and is shown") {
   CHECK(compared.value);
   CHECK(compared.message().find("!= nullptr") != std::string::npos);
 }
+
+TEST_CASE("nxtest: a fixture that did not come up fails only where what it "
+          "needs is present and the test's inputs were built") {
+  CHECK(nxtest::unavailable_fails(false, true));
+  CHECK_FALSE(nxtest::unavailable_fails(true, true));
+  CHECK_FALSE(nxtest::unavailable_fails(false, false));
+  CHECK_FALSE(nxtest::unavailable_fails(true, false));
+}

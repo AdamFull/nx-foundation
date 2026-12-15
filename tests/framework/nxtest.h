@@ -56,6 +56,30 @@ void report_success();
 #endif
 }
 
+/// Whether a case whose fixture did not come up fails rather than skips:
+/// only where what it needs is present on this machine, in a build that made
+/// the test's inputs.
+[[nodiscard]] constexpr bool unavailable_fails(const bool absent,
+                                               const bool inputs_built) {
+  return !absent && inputs_built;
+}
+
+#if defined(NXTEST_INPUTS_BUILT) && NXTEST_INPUTS_BUILT
+inline constexpr bool inputs_built = true;
+#else
+inline constexpr bool inputs_built = false;
+#endif
+
+[[noreturn]] inline void report_unavailable(const char *file, const int line,
+                                            const bool absent,
+                                            const char *reason) {
+  if (!unavailable_fails(absent, inputs_built))
+    report_skip(file, line, reason);
+  report_failure(file, line, "SKIP_UNAVAILABLE", reason,
+                 "this machine has it, so the fixture failed to come up");
+  throw require_failed{};
+}
+
 void push_subcase(const char *name);
 void pop_subcase();
 
@@ -354,6 +378,10 @@ struct subcase_scope {
 /// A skip for an input the build makes, such as compiled shaders.
 #define SKIP_UNBUILT(reason)                                                   \
   ::nxtest::report_unbuilt(__FILE__, __LINE__, reason)
+/// A skip for something this machine may lack, such as a GPU, that fails
+/// where the machine has it.
+#define SKIP_UNAVAILABLE(absent, reason)                                       \
+  ::nxtest::report_unavailable(__FILE__, __LINE__, absent, reason)
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
