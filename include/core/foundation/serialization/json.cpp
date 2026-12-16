@@ -886,8 +886,10 @@ value &value::operator=(const value &o) {
 
 value &value::operator=(value &&o) noexcept {
   if (this != &o) {
+    // o may be one of this value's children, which destroy() frees.
+    value tmp(std::move(o));
     destroy();
-    construct_from(std::move(o));
+    construct_from(std::move(tmp));
   }
   return *this;
 }

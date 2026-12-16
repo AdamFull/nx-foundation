@@ -331,6 +331,32 @@ TEST_CASE("json::value: copy, move and swap") {
   CHECK(s["k"].as_i64() == 1);
 }
 
+TEST_CASE("json::value: moving a child into its parent keeps the child") {
+  js::value doc = js::value::make_object();
+  js::value config = js::value::make_object();
+  config.insert("name", "a string too long to be stored in place");
+  config.insert("list", js::value::make_array());
+  config["list"].push_back("another string too long to be stored in place");
+  doc.insert("config", std::move(config));
+  doc.insert("other", 1);
+
+  doc = std::move(doc["config"]);
+  REQUIRE(doc.is_object());
+  CHECK(doc.size() == 2);
+  CHECK(doc["name"].as_string() == "a string too long to be stored in place");
+  REQUIRE(doc["list"].size() == 1);
+  CHECK(doc["list"][0].as_string() ==
+        "another string too long to be stored in place");
+
+  js::value list = js::value::make_array();
+  list.push_back(js::value::make_array());
+  list[0].push_back("a string too long to be stored in place");
+  list = std::move(list[0]);
+  REQUIRE(list.is_array());
+  REQUIRE(list.size() == 1);
+  CHECK(list[0].as_string() == "a string too long to be stored in place");
+}
+
 TEST_CASE("json::value: equality is deep and number-aware") {
   CHECK(js::value(1) == js::value(1));
   CHECK(js::value(1) == js::value(1u));
