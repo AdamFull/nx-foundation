@@ -487,7 +487,7 @@ public:
 
   template <std::input_iterator It> void insert(It first, It last) {
     const size_type before = size();
-    clear_guard guard{this};
+    truncate_guard guard{this, before};
     for (; first != last; ++first) {
       value_type v(*first);
       push_back_pair(std::move(v.first), std::move(v.second));
@@ -689,13 +689,17 @@ public:
   }
 
 private:
-  struct clear_guard {
+  struct truncate_guard {
     flat_map *map;
+    size_type keep;
     bool active = true;
     void disarm() noexcept { active = false; }
-    ~clear_guard() {
-      if (active)
-        map->clear();
+    ~truncate_guard() {
+      if (!active || map->size() <= keep)
+        return;
+      map->m_c.keys.erase(map->m_c.keys.begin() + keep, map->m_c.keys.end());
+      map->m_c.values.erase(map->m_c.values.begin() + keep,
+                            map->m_c.values.end());
     }
   };
 
@@ -800,9 +804,14 @@ private:
     mapped_container_type new_values;
     new_keys.reserve(kept.size());
     new_values.reserve(kept.size());
-    for (size_type idx : kept) {
-      new_keys.push_back(std::move(m_c.keys[idx]));
-      new_values.push_back(std::move(m_c.values[idx]));
+    try {
+      for (size_type idx : kept) {
+        new_keys.push_back(std::move(m_c.keys[idx]));
+        new_values.push_back(std::move(m_c.values[idx]));
+      }
+    } catch (...) {
+      clear();
+      throw;
     }
     m_c.keys = std::move(new_keys);
     m_c.values = std::move(new_values);

@@ -57,6 +57,41 @@ struct TransparentLess {
 
 }
 
+namespace {
+struct copy_bomb {
+  static inline int copies_left = -1;
+  int value = 0;
+  copy_bomb(int v) : value(v) {}
+  copy_bomb(const copy_bomb &o) : value(o.value) {
+    if (copies_left == 0)
+      throw std::runtime_error("copy_bomb");
+    if (copies_left > 0)
+      --copies_left;
+  }
+  copy_bomb(copy_bomb &&) noexcept = default;
+  copy_bomb &operator=(const copy_bomb &) = default;
+  copy_bomb &operator=(copy_bomb &&) noexcept = default;
+};
+} // namespace
+
+TEST_CASE("flat_map: a throwing range insert keeps the elements already held") {
+  nx::flat_map<int, copy_bomb> m;
+  m.emplace(5, copy_bomb(50));
+  m.emplace(1, copy_bomb(10));
+  const std::vector<std::pair<int, copy_bomb>> extra{
+      {3, copy_bomb(30)}, {0, copy_bomb(0)}, {9, copy_bomb(90)}};
+
+  copy_bomb::copies_left = 2;
+  CHECK_THROWS_AS(m.insert(extra.begin(), extra.end()), std::runtime_error);
+  copy_bomb::copies_left = -1;
+
+  REQUIRE(m.size() == 2);
+  CHECK(m.at(1).value == 10);
+  CHECK(m.at(5).value == 50);
+  CHECK_FALSE(m.contains(3));
+  CHECK_FALSE(m.contains(0));
+}
+
 TEST_CASE("flat_map: a default-constructed map is empty") {
   const map_t m;
   CHECK(m.empty());
