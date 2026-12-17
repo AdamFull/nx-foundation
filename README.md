@@ -451,7 +451,10 @@ any other line is `Invalid`, so an HTTP request sent to a loopback service
   `NX_REFLECT_EDITOR` (default 1, one value per build). An unknown field
   fails to compile. `NX_REFLECT_ENUM(Enum, (enumerator, "text"), ...)`
   spells an enum.
-- `type_registry::instance()` finds types by id or name.
+- `type_registry::instance()` finds types by id or by name, which must match
+  the registered name too; `remove` undoes an `add` before its code unloads.
+  An id hashes the compiler's spelling of the name: plain named types agree
+  across compilers, template arguments may not.
 - `layout_digest` folds type names, sizes, field names, offsets and nested
   types into a native-layout `u64`; `describe_layout` prints it.
 - `reflect_json.h`: `write_fields`/`read_fields` (`elide_defaults` or

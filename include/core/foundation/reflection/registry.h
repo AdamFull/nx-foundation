@@ -10,6 +10,9 @@ public:
 
   void add(const type_info &type);
   template <class T> void add() { add(type_of<T>()); }
+  /// Undoes an add of this very description, as a module does before unload.
+  bool remove(const type_info &type);
+  template <class T> bool remove() { return remove(type_of<T>()); }
 
   [[nodiscard]] const type_info *find(type_id id) const;
   [[nodiscard]] const type_info *find(string_view name) const;

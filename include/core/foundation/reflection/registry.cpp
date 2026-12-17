@@ -39,6 +39,16 @@ void type_registry::add(const type_info &type) {
   t.by_id.insert_or_assign(type.id, &type);
 }
 
+bool type_registry::remove(const type_info &type) {
+  table &t = storage();
+  const nx::scoped_lock lock(t.guard);
+  const auto it = t.by_id.find(type.id);
+  if (it == t.by_id.end() || it->second != &type)
+    return false;
+  t.by_id.erase(it);
+  return true;
+}
+
 const type_info *type_registry::find(const type_id id) const {
   const table &t = storage();
   const nx::scoped_lock lock(t.guard);
@@ -47,7 +57,8 @@ const type_info *type_registry::find(const type_id id) const {
 }
 
 const type_info *type_registry::find(const string_view name) const {
-  return find(hash_fnv1a64(name.data(), name.size()));
+  const type_info *type = find(hash_fnv1a64(name.data(), name.size()));
+  return type != nullptr && type->name == name ? type : nullptr;
 }
 
 usize type_registry::size() const {

@@ -1,6 +1,7 @@
 
 #include "framework/nxtest.h"
 
+#include "core/foundation/core/hash.h"
 #include "core/foundation/reflection/registry.h"
 
 namespace nxtest_attr {
@@ -96,6 +97,35 @@ TEST_CASE("registry: nothing is findable by accident") {
   CHECK(nx::reflect::type_of<Untouched>().fields.size() == 2u);
   CHECK(registry.find("nxtest_attr::Untouched") == nullptr);
   CHECK(registry.find("nothing::at::all") == nullptr);
+}
+
+TEST_CASE("registry: a name is found only by itself, not by its id") {
+  auto &registry = nx::reflect::type_registry::instance();
+  constexpr nx::string_view wanted = "nxtest_attr::Wanted";
+  nx::reflect::type_info impostor{};
+  impostor.name = "nxtest_attr::Impostor";
+  impostor.id = nx::hash_fnv1a64(wanted.data(), wanted.size());
+  registry.add(impostor);
+
+  CHECK(registry.find(impostor.id) == &impostor);
+  CHECK(registry.find(wanted) == nullptr);
+  CHECK(registry.find(impostor.name) == nullptr);
+
+  CHECK(registry.remove(impostor));
+  CHECK(registry.find(impostor.id) == nullptr);
+}
+
+TEST_CASE("registry: remove drops only the description that was added") {
+  auto &registry = nx::reflect::type_registry::instance();
+  registry.add<Body>();
+  nx::reflect::type_info copy = nx::reflect::type_of<Body>();
+  CHECK_FALSE(registry.remove(copy));
+  CHECK(registry.find("nxtest_attr::Body") == &nx::reflect::type_of<Body>());
+
+  CHECK(registry.remove<Body>());
+  CHECK(registry.find("nxtest_attr::Body") == nullptr);
+  CHECK_FALSE(registry.remove<Body>());
+  registry.add<Body>();
 }
 
 TEST_CASE("registry: registering twice is not an error") {
