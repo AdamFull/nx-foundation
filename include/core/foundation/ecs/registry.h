@@ -959,6 +959,7 @@ public:
         std::make_tuple(raw_storage<std::remove_cv_t<C>>()...), m_alloc);
   }
 
+  /// A write, like each call on what it returns: they build shared caches.
   template <typename... C> [[nodiscard]] auto query() {
     (assert_registered<std::remove_cv_t<C>>(), ...);
     qcache &c = assure_query<std::remove_cv_t<C>...>();

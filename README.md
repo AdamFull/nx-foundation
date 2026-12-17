@@ -479,8 +479,11 @@ registered first; an unregistered one throws `std::logic_error`, and
 in storage order, which callers may rely on. An `each` callback may remove or
 destroy its entity. `each_in(first, last, fn)` walks positions of the same
 storage (`size_hint()` of them), so disjoint ranges may run on several
-threads; its callback may not remove or destroy. The header has the
-invalidation, destroy and thread-safety rules.
+threads; its callback may not remove or destroy. Views, `get`, `try_get`,
+`all_of` and `alive` only read, so several threads may call them while none
+writes. `query()` and a cached query's `size`, `entities` and `each` refresh
+caches the registry shares: they are writes, however read-only their
+components. The header has the invalidation and destroy rules.
 
 ```cpp
 struct Transform { float x, y, z; };
