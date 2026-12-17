@@ -91,6 +91,22 @@ TEST_CASE("math quaternion: its angle and axis") {
   CHECK(axis(quat::identity()) == float3(0.f, 0.f, 1.f));
 }
 
+TEST_CASE("math quaternion: looking along up or against it stays a rotation") {
+  const float3 up(0.f, 1.f, 0.f);
+  for (const float3 along :
+       {float3(0.f, 1.f, 0.f), float3(0.f, -1.f, 0.f),
+        normalize(float3(1e-4f, 1.f, 0.f)), normalize(float3(0.f, -1.f, 2e-3f)),
+        float3(1.f, 0.f, 0.f)}) {
+    const quat q = look_at_quat_rh(along, along.x == 1.f ? along : up);
+    CHECK(length(q) == nxtest::Approx(1.0).margin(1e-4));
+    CHECK(near(rotate(q, float3(0.f, 0.f, -1.f)), along, 1e-3));
+    CHECK(length(rotate(q, float3(1.f, 0.f, 0.f))) ==
+          nxtest::Approx(1.0).margin(1e-4));
+    CHECK(dot(rotate(q, float3(1.f, 0.f, 0.f)), along) ==
+          nxtest::Approx(0.0).margin(1e-3));
+  }
+}
+
 TEST_CASE("math quaternion: looking along a direction") {
   lcg g{23};
   for (int i = 0; i < 64; ++i) {

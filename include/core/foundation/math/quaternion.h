@@ -190,11 +190,17 @@ inline quat to_quat(const double3x3 &m) {
 }
 
 /// The rotation that points -z along direction, which is unit length, with +y
-/// as near up as it can be.
+/// as near up as it can be; along up itself, +y takes a fixed perpendicular.
 inline quat look_at_quat_rh(const float3 &direction, const float3 &up) {
   const float3 back = -direction;
   const float3 side = cross(up, back);
-  const float3 right = side * rsqrt(max(0.00001f, dot(side, side)));
+  const float side2 = dot(side, side);
+  const float3 right =
+      side2 > 1e-6f
+          ? side * rsqrt(side2)
+          : normalize(cross(abs(back.x) < 0.9f ? float3(1.f, 0.f, 0.f)
+                                               : float3(0.f, 0.f, 1.f),
+                            back));
   return to_quat(float3x3::from_columns(right, cross(back, right), back));
 }
 
