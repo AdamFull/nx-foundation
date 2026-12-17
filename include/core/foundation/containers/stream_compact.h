@@ -5,6 +5,7 @@
 #include "core/foundation/threading/thread_pool.h"
 
 #include <chrono>
+#include <functional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -21,12 +22,19 @@ public:
   void set_crossover(usize n) noexcept { m_crossover = n; }
 
   /// Serial compaction: keep in[i] where @p keep(in[i]), in order. Returns the
-  /// survivor count. @p out must hold at least in.size() elements.
+  /// survivor count. @p out must hold at least in.size() elements, and may be
+  /// @p in itself or overlap it from before; one overlapping from after is
+  /// refused.
   template <class T, class Keep>
   static usize compact_serial(std::span<const T> in, std::span<T> out,
                               Keep keep) {
     NX_ASSERT(out.size() >= in.size() && "compact: out is shorter than in");
     if (out.size() < in.size())
+      return 0;
+    const bool from_after =
+        overlap(in, out) && std::less<const T *>{}(in.data(), out.data());
+    NX_ASSERT(!from_after && "compact: out overlaps in from after it");
+    if (from_after)
       return 0;
     usize j = 0;
     for (usize i = 0; i < in.size(); ++i)
@@ -51,7 +59,7 @@ public:
     if (out.size() < n)
       return 0;
     const u32 workers = pool.worker_count();
-    if (n == 0 || workers == 0)
+    if (n == 0 || workers == 0 || overlap(in, out))
       return compact_serial(in, out, keep);
 
     const u32 chunks = workers + 1;
@@ -86,6 +94,14 @@ public:
           dst[out_pos++] = src[i];
     });
     return total;
+  }
+
+  template <class T>
+  [[nodiscard]] static bool overlap(std::span<const T> in,
+                                    std::span<T> out) noexcept {
+    const std::less<const T *> before;
+    return before(in.data(), out.data() + out.size()) &&
+           before(out.data(), in.data() + in.size());
   }
 
   /// @p out holds at least @p count elements.

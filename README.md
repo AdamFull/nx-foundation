@@ -122,7 +122,7 @@ mimalloc-backed `nx::Allocator` and `nx::vector` (`std::vector` over it).
 | `nx::mpmc::queue` / `nx::mpsc::queue` | `containers/concurrent_queue.h` | Bounded lock-free queues; the MPSC one has `consume_all`/`consume_batch`. |
 | `nx::spsc::ring` | `containers/ring_buffer.h` | A bounded lock-free single-producer ring of trivially copyable data, in bulk. |
 | `nx::sort_by_key` / `nx::sort_by_key_into` | `containers/radix_sort.h` | A stable 32-bit-key radix sort that gathers each element once. `coherent_sort_by_key_into` starts from the previous call's order, for data re-sorted every frame, with the same result. `radix_context` / `radix_sort_pairs`, with caller-owned scratch, run serially or across a `thread_pool`. |
-| `nx::compact_context` | `containers/stream_compact.h` | Keeps what a predicate accepts, in order, serially or across a `thread_pool`; `transform_compact` produces and filters in one pass. |
+| `nx::compact_context` | `containers/stream_compact.h` | Keeps what a predicate accepts, in order, serially or across a `thread_pool`, in place too (an overlap runs serially); `transform_compact` produces and filters in one pass. |
 | `nx::bit_array` | `containers/bit_array.h` | `N` flags with `count`, `all`/`any`/`none`, `find_first`/`find_next`. Not thread-safe. |
 | `nx::string_map` | `containers/string_map.h` | A hash map keyed by `nx::string`, looked up by `string_view`. |
 | `nx::sync_slot_map` | `containers/sync_slot_map.h` | A `slot_map` two threads share. A `try_get` pointer survives other entries changing; do not erase one in use. |

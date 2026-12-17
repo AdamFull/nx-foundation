@@ -94,6 +94,27 @@ TEST_CASE("compact: transform_compact run from inside a pool task is exact") {
   CHECK(same(out, ref, n));
 }
 
+TEST_CASE("compact: compacting in place is exact above the crossover") {
+  constexpr u32 COUNT = 60000;
+  std::vector<Item> items = make_items(COUNT);
+  const std::vector<Item> ref = reference_filter(items);
+
+  nx::thread_pool pool;
+  REQUIRE(pool.worker_count() > 0u);
+  nx::compact_context ctx;
+  ctx.set_crossover(nx::compact_context::MIN_CROSSOVER);
+  const usize n = ctx.compact(std::span<const Item>(items),
+                              std::span<Item>(items), keep_item, pool);
+  CHECK(n == ref.size());
+  CHECK(same(items, ref, n));
+
+  std::vector<Item> again = make_items(COUNT);
+  const usize m = ctx.compact_parallel(std::span<const Item>(again),
+                                       std::span<Item>(again), keep_item, pool);
+  CHECK(m == ref.size());
+  CHECK(same(again, ref, m));
+}
+
 TEST_CASE("compact: parallel is stable across chunk boundaries") {
   constexpr u32 COUNT = 50000;
   std::vector<Item> in(COUNT);
