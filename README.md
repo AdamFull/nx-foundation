@@ -442,9 +442,9 @@ any other line is `Invalid`, so an HTTP request sent to a loopback service
   (`opaque`, `boolean`, `integer`, `unsigned_integer`, `floating`, `string`,
   `id`, `floats`, `enumeration`, `aggregate`, `sequence`) and an aggregate's
   `fields` (name, offset, type, attributes). Plain aggregates of up to 64
-  fields are discovered by the compiler. An opaque type is left to its owner.
-  A type may hold a sequence of itself; it is published to other threads
-  whole.
+  fields are discovered by the compiler. An opaque type, `long double`
+  among them, is left to its owner. A type may hold a sequence of itself;
+  it is published to other threads whole.
 - `NX_ATTRIBUTES(Type, (field, {...}), ...)` sets `field_attributes`:
   `flags` (`transient`, `read_only`, `hidden`), `key` (the document name, so
   renaming the field keeps the key), `min`, `max`, and `label` under
@@ -458,7 +458,8 @@ any other line is `Invalid`, so an HTTP request sent to a loopback service
 - `layout_digest` folds type names, sizes, field names, offsets and nested
   types into a native-layout `u64`; `describe_layout` prints it.
 - `reflect_json.h`: `write_fields`/`read_fields` (`elide_defaults` or
-  `every_field`), `write_value`/`read_value` (omitted input stays), and
+  `every_field`), `write_value`/`read_value` (input that is omitted, of the
+  wrong type, out of range or not finite leaves the field as it was), and
   `schema_of(type)`, a form description for tools.
 - `reflect_binary.h`: `write_binary`/`read_binary` and
   `binary_schema_digest`, independent of native offsets and container sizes,

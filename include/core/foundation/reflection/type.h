@@ -197,7 +197,8 @@ template <class T> constexpr type_kind kind_of() {
     return type_kind::id;
   else if constexpr (float_vector<T>)
     return type_kind::floats;
-  else if constexpr (std::is_floating_point_v<T>)
+  else if constexpr (std::is_floating_point_v<T> &&
+                     !std::is_same_v<T, long double>)
     return type_kind::floating;
   else if constexpr (std::is_integral_v<T> && std::is_unsigned_v<T>)
     return type_kind::unsigned_integer;

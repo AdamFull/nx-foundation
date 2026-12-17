@@ -3,7 +3,9 @@
 #include "core/foundation/serialization/json_util.h"
 #include "core/foundation/strings/utf8_string.h"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace nx::json {
 namespace {
@@ -49,6 +51,13 @@ void store_integer(void *p, const u32 size, const u64 value) noexcept {
   f64 v;
   std::memcpy(&v, p, sizeof(f64));
   return v;
+}
+
+[[nodiscard]] bool fits_real(const f64 value, const u32 size) noexcept {
+  if (!std::isfinite(value))
+    return false;
+  return size != sizeof(f32) ||
+         std::fabs(value) <= std::numeric_limits<f32>::max();
 }
 
 void store_real(void *p, const u32 size, const f64 value) noexcept {
@@ -166,9 +175,12 @@ void read_value(const type_info &t, const value &v, void *p) {
       store_integer(p, t.size, got);
     break;
   }
-  case type_kind::floating:
-    store_real(p, t.size, v.get_double(load_real(p, t.size)));
+  case type_kind::floating: {
+    const f64 got = v.get_double(load_real(p, t.size));
+    if (fits_real(got, t.size))
+      store_real(p, t.size, got);
     break;
+  }
   case type_kind::string:
     if (v.is_string())
       *static_cast<string *>(p) = string(v.get_string({}));
@@ -179,8 +191,11 @@ void read_value(const type_info &t, const value &v, void *p) {
     break;
   case type_kind::floats: {
     auto *out = static_cast<f32 *>(p);
-    for (u32 i = 0; i < t.components(); ++i)
-      out[i] = cast<f32>(at_or(v, i, cast<f64>(out[i])));
+    for (u32 i = 0; i < t.components(); ++i) {
+      const f64 got = at_or(v, i, cast<f64>(out[i]));
+      if (fits_real(got, sizeof(f32)))
+        out[i] = static_cast<f32>(got);
+    }
     break;
   }
   case type_kind::enumeration:

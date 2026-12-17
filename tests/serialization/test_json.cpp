@@ -1191,7 +1191,41 @@ struct Reals {
   f64 twice = 0.1;
 };
 
+struct Spot {
+  f32 x = 1.f;
+  f32 y = 2.f;
+  f32 z = 3.f;
+};
+
+struct Placed {
+  Spot at{};
+  f32 single = 0.7f;
+  f64 twice = 0.1;
+};
+
 } // namespace json_reflect_reals
+
+TEST_CASE("json reflect: an infinite or f32-overflowing real leaves the field "
+          "alone") {
+  json_reflect_reals::Placed p;
+  nx::json::read_fields(
+      ok(R"({ "single": 1e39, "twice": 1e400, "at": [1e39, -1e400, 5] })"), p);
+  CHECK(p.single == 0.7f);
+  CHECK(p.twice == 0.1);
+  CHECK(p.at.x == 1.f);
+  CHECK(p.at.y == 2.f);
+  CHECK(p.at.z == 5.f);
+
+  nx::json::read_fields(ok(R"({ "single": -3.4e38, "twice": 1e300 })"), p);
+  CHECK(p.single == -3.4e38f);
+  CHECK(p.twice == 1e300);
+}
+
+TEST_CASE("json reflect: long double, wider than f64 on some targets, is "
+          "opaque everywhere") {
+  CHECK(nx::reflect::type_of<long double>().kind ==
+        nx::reflect::type_kind::opaque);
+}
 
 TEST_CASE("json reflect: an f32 field writes as its shortest decimal") {
   const js::value written = nx::json::write_fields(
