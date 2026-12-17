@@ -8,6 +8,7 @@
 #include "core/foundation/strings/utf8_string_view.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <new>
 #include <span>
@@ -310,11 +311,34 @@ template <class E> const enum_data &enum_of() {
   return data;
 }
 
+template <class T> struct type_slot {
+  static constinit inline type_info info{};
+  static constinit inline std::atomic<bool> ready{false};
+  static constinit inline bool started = false;
+};
+
+/// Held by every first build, so a type a sequence leads back to gets the
+/// address of its own unfinished info; the outermost scope publishes them all.
+class build_scope {
+public:
+  build_scope();
+  ~build_scope();
+  build_scope(const build_scope &) = delete;
+  build_scope &operator=(const build_scope &) = delete;
+
+  static void publish(std::atomic<bool> &ready);
+};
+
 template <class T> const type_info &build() {
-  static const type_info info = [] {
+  using slot = type_slot<T>;
+  if (slot::ready.load(std::memory_order_acquire))
+    return slot::info;
+  const build_scope scope;
+  if (!slot::started) {
+    slot::started = true;
     using U = std::remove_cv_t<T>;
     constexpr type_kind kind = kind_of<U>();
-    type_info t{};
+    type_info &t = slot::info;
     t.name = type_name<U>();
     t.id = hash_fnv1a64(t.name.data(), t.name.size());
     t.size = cast<u32>(sizeof(U));
@@ -331,9 +355,9 @@ template <class T> const type_info &build() {
     } else if constexpr (kind == type_kind::sequence) {
       t.sequence = &sequence_of<U>();
     }
-    return t;
-  }();
-  return info;
+    build_scope::publish(slot::ready);
+  }
+  return slot::info;
 }
 
 }

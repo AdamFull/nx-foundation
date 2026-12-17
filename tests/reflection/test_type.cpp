@@ -4,7 +4,9 @@
 #include <memory>
 
 #include "core/foundation/reflection/type.h"
+#include "core/foundation/serialization/reflect_json.h"
 #include "core/foundation/strings/utf8_string.h"
+#include "core/foundation/threading/thread.h"
 
 #include <vector>
 
@@ -66,7 +68,20 @@ struct Thing {
   Handle handle;
 };
 
-}
+struct Node {
+  i32 value = 0;
+  nx::vector<Node> kids;
+};
+struct Twig {
+  i32 value = 0;
+  nx::vector<Twig> kids;
+};
+struct Bough {
+  i32 value = 0;
+  nx::vector<Bough> kids;
+};
+
+} // namespace nxtest_reflect
 
 namespace {
 
@@ -235,3 +250,45 @@ TEST_CASE("reflection: type names parse from GCC and Clang signatures") {
   CHECK(true);
 }
 #endif
+
+TEST_CASE("type: a type holding a sequence of itself describes itself") {
+  const nx::reflect::type_info &node = nx::reflect::type_of<Node>();
+  REQUIRE(node.fields.size() == 2u);
+  const nx::reflect::type_info &kids = *node.fields[1].type;
+  REQUIRE(kids.sequence != nullptr);
+  CHECK(kids.sequence->element == &node);
+
+  Node tree{1, {Node{2, {}}, Node{3, {Node{4, {}}}}}};
+  const nx::json::value doc = nx::json::write_value(node, &tree);
+  Node back{};
+  nx::json::read_value(node, doc, &back);
+  REQUIRE(back.kids.size() == 2u);
+  CHECK(back.value == 1);
+  CHECK(back.kids[1].value == 3);
+  REQUIRE(back.kids[1].kids.size() == 1u);
+  CHECK(back.kids[1].kids[0].value == 4);
+}
+
+TEST_CASE("type: the sequence of a self-holding type, asked first, is whole") {
+  const nx::reflect::type_info &kids = nx::reflect::type_of<nx::vector<Twig>>();
+  REQUIRE(kids.sequence != nullptr);
+  const nx::reflect::type_info &twig = *kids.sequence->element;
+  CHECK(&twig == &nx::reflect::type_of<Twig>());
+  REQUIRE(twig.fields.size() == 2u);
+  CHECK(twig.fields[1].type == &kids);
+}
+
+TEST_CASE("type: threads asking for a self-holding type all see it whole") {
+  std::atomic<int> whole{0};
+  {
+    nx::vector<nx::thread> threads;
+    for (int i = 0; i < 4; ++i)
+      threads.emplace_back([&whole] {
+        const nx::reflect::type_info &bough = nx::reflect::type_of<Bough>();
+        if (bough.fields.size() == 2u &&
+            bough.fields[1].type->sequence->element == &bough)
+          whole.fetch_add(1);
+      });
+  }
+  CHECK(whole.load() == 4);
+}

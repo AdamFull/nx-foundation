@@ -254,6 +254,7 @@ set(NX_FOUNDATION_SOURCES
   serialization/zstd.cpp
   reflection/layout.cpp
   reflection/registry.cpp
+  reflection/type.cpp
   serialization/reflect_json.cpp
   serialization/reflect_binary.cpp
   simd/gemm.cpp)

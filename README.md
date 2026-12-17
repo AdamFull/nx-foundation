@@ -443,6 +443,8 @@ any other line is `Invalid`, so an HTTP request sent to a loopback service
   `id`, `floats`, `enumeration`, `aggregate`, `sequence`) and an aggregate's
   `fields` (name, offset, type, attributes). Plain aggregates of up to 64
   fields are discovered by the compiler. An opaque type is left to its owner.
+  A type may hold a sequence of itself; it is published to other threads
+  whole.
 - `NX_ATTRIBUTES(Type, (field, {...}), ...)` sets `field_attributes`:
   `flags` (`transient`, `read_only`, `hidden`), `key` (the document name, so
   renaming the field keeps the key), `min`, `max`, and `label` under
