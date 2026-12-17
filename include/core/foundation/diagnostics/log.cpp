@@ -211,6 +211,20 @@ FILE *open_for_writing(const string &path) noexcept {
 #endif
 }
 
+[[nodiscard]] bool has_content(const string &path) noexcept {
+#if NX_HAS_WINDOWS_API
+  const vector<wchar_t> wide = fs::detail::win32_path(path.view());
+  FILE *f = wide.empty() ? nullptr : _wfopen(wide.data(), L"rb");
+#else
+  FILE *f = fopen(path.c_str(), "rb");
+#endif
+  if (f == nullptr)
+    return false;
+  const bool any = fgetc(f) != EOF;
+  fclose(f);
+  return any;
+}
+
 void remove_file(const string &path) noexcept {
 #if NX_HAS_WINDOWS_API
   const vector<wchar_t> wide = fs::detail::win32_path(path.view());
@@ -236,7 +250,10 @@ class FileSink final : public Sink {
 public:
   FileSink(string_view path, u64 max_bytes, u32 max_files)
       : m_path(path), m_max_bytes(max_bytes), m_max_files(max(max_files, 1u)) {
-    m_file = open_for_writing(m_path);
+    if (has_content(m_path))
+      rotate();
+    else
+      m_file = open_for_writing(m_path);
   }
 
   ~FileSink() override {

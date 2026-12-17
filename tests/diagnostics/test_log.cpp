@@ -602,6 +602,52 @@ TEST_CASE("log: the file sink writes the messages to disk") {
   nx::log::set_level(saved);
 }
 
+TEST_CASE("log: the file sink keeps the previous run's log as its first "
+          "rotation") {
+  const nx::string path = temp_log_path("previous.log");
+  const nx::string rotated = path + ".1";
+  (void)nx::fs::remove(nx::fs::path_view(rotated));
+  REQUIRE(nx::fs::file_write_text(nx::fs::path_view(path), "last run\n"));
+
+  nx::log::Sink *file =
+      nx::log::make_file_sink(nx::string_view(path), 1u << 20, 2);
+  REQUIRE(file != nullptr);
+  nx::log::add_sink(file);
+  nx::logw("this run");
+  nx::log::flush();
+  nx::log::remove_sink(file);
+
+  const auto kept = nx::fs::file_read(nx::fs::path_view(rotated));
+  REQUIRE(kept.has_value());
+  CHECK(std::string(reinterpret_cast<const char *>(kept->data()),
+                    kept->size()) == "last run\n");
+  const auto current = nx::fs::file_read(nx::fs::path_view(path));
+  REQUIRE(current.has_value());
+  const std::string now(reinterpret_cast<const char *>(current->data()),
+                        current->size());
+  CHECK(now.find("this run") != std::string::npos);
+  CHECK(now.find("last run") == std::string::npos);
+
+  for (const nx::string &p : {path, rotated, path + ".2"})
+    (void)nx::fs::remove(nx::fs::path_view(p));
+}
+
+TEST_CASE("log: the file sink rotates nothing when there is no previous log") {
+  const nx::string path = temp_log_path("fresh.log");
+  const nx::string rotated = path + ".1";
+  (void)nx::fs::remove(nx::fs::path_view(path));
+  (void)nx::fs::remove(nx::fs::path_view(rotated));
+
+  nx::log::Sink *file =
+      nx::log::make_file_sink(nx::string_view(path), 1u << 20, 2);
+  REQUIRE(file != nullptr);
+  nx::log::add_sink(file);
+  nx::log::remove_sink(file);
+  CHECK(nx::fs::exists(nx::fs::path_view(path)));
+  CHECK_FALSE(nx::fs::exists(nx::fs::path_view(rotated)));
+  (void)nx::fs::remove(nx::fs::path_view(path));
+}
+
 TEST_CASE("log: the file sink rotates once it exceeds max_bytes") {
   const nx::string path = temp_log_path("rotate.log");
   const nx::string rotated = path + ".1";
