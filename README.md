@@ -301,7 +301,8 @@ cancellation and a byte budget.
 - `max_concurrent_requests` (default 1) stays below the blocking-service
   thread count, leaving one free for other blocking calls.
 - `byte_limit` (64 MiB, 0 for none) bounds payload in flight; an oversized
-  request runs alone. `take_reservation` keeps a read's bytes charged until
+  request runs alone. A native read waiting for bytes holds back every
+  native read queued after it, so smaller ones cannot starve it. `take_reservation` keeps a read's bytes charged until
   its consumer is done.
 - One path's writes and removals run in order. Cancellation stops one not
   yet started; shutdown finishes those asked before it.

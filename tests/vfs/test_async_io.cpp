@@ -392,7 +392,86 @@ private:
   submit_gate *m_gate;
 };
 
+class held_backend final : public nx::vfs::detail::NativeAsyncIo {
+public:
+  bool submit(nx::vfs::detail::NativeAsyncReadRequest request,
+              nx::vfs::detail::NativeAsyncReadCompletion completion) noexcept
+      override {
+    nx::scoped_lock lock(m_lock);
+    const nx::string_view path = request.path.view();
+    m_order.push_back(nx::string(path.substr(path.find_last_of("/\\") + 1)));
+    m_held.push_back(std::move(completion));
+    return true;
+  }
+  nx::vfs::AsyncIoBackend backend() const noexcept override {
+    return nx::vfs::AsyncIoBackend::Iocp;
+  }
+  void shutdown() noexcept override {
+    while (complete_oldest(true)) {
+    }
+  }
+
+  nx::string order() {
+    nx::scoped_lock lock(m_lock);
+    nx::string joined;
+    for (const nx::string &name : m_order)
+      joined += nx::format("{} ", name);
+    return joined;
+  }
+  bool complete_oldest(const bool cancelled = false) {
+    nx::vfs::detail::NativeAsyncReadCompletion completion;
+    {
+      nx::scoped_lock lock(m_lock);
+      if (m_held.empty())
+        return false;
+      completion = std::move(m_held.front());
+      m_held.erase(m_held.begin());
+    }
+    if (cancelled)
+      completion(nx::err(nx::fs::file_error{nx::fs::io_error::Interrupted, 0}),
+                 true);
+    else
+      completion(nx::blob<u8>{}, false);
+    return true;
+  }
+
+private:
+  nx::mutex m_lock;
+  nx::vector<nx::string> m_order;
+  nx::vector<nx::vfs::detail::NativeAsyncReadCompletion> m_held;
+};
+
 } // namespace
+
+TEST_CASE("async vfs: a native read too big for the free bytes holds back "
+          "smaller and later ones") {
+  vfs_fixture::scoped_vfs guard;
+  vfs_fixture::temp_dir dir("async_native_fair");
+  REQUIRE(nx::fs::file_write(dir.file("a.bin").view(), nx::vector<u8>(60u)));
+  REQUIRE(nx::fs::file_write(dir.file("b.bin").view(), nx::vector<u8>(80u)));
+  REQUIRE(nx::fs::file_write(dir.file("c.bin").view(), nx::vector<u8>(30u)));
+  REQUIRE(nx::vfs::mount("/", nx::vfs::make_host_device(dir.view())).valid());
+
+  auto owned = nx::make_unique<held_backend>();
+  held_backend &backend = *owned;
+  nx::vfs::AsyncIoService io(
+      io_workers(), {.max_concurrent_requests = 4, .byte_limit = 100},
+      std::move(owned));
+  using nx::task_priority;
+  auto a = io.read("/a.bin", {.priority = task_priority::Background});
+  auto b = io.read("/b.bin", {.priority = task_priority::Critical});
+  auto c = io.read("/c.bin", {.priority = task_priority::Background});
+  CHECK(backend.order() == "a.bin ");
+
+  REQUIRE(backend.complete_oldest());
+  CHECK(backend.order() == "a.bin b.bin ");
+  REQUIRE(backend.complete_oldest());
+  CHECK(backend.order() == "a.bin b.bin c.bin ");
+  REQUIRE(backend.complete_oldest());
+  CHECK(a.get().has_value());
+  CHECK(b.get().has_value());
+  CHECK(c.get().has_value());
+}
 
 TEST_CASE("async vfs: shutdown waits for a native submit in progress") {
   using clock = std::chrono::steady_clock;

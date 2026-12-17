@@ -465,6 +465,9 @@ AsyncIoService::take_ready_native_locked() noexcept {
   if (m_native_active >= m_native_limit)
     return nullptr;
 
+  // The first live request waiting holds back every later one until its
+  // bytes are free, or smaller reads could keep it waiting forever.
+  bool head_waits = false;
   for (usize priority = task_priority_index(task_priority::Count);
        priority-- > 0;) {
     nx::vector<NativeRequest *> &queue = m_native_pending[priority];
@@ -474,11 +477,15 @@ AsyncIoService::take_ready_native_locked() noexcept {
                              ? 0
                              : nx::min(request->size, m_byte_limit);
       const bool cancelled = request->cancellation.stop_requested();
-      const bool fits =
-          charge == 0 ||
-          charge <= m_byte_limit - nx::min(m_byte_limit, m_bytes_in_flight);
-      if (!cancelled && !fits)
-        continue;
+      if (!cancelled) {
+        if (head_waits)
+          continue;
+        head_waits = charge != 0 &&
+                     charge > m_byte_limit -
+                                  nx::min(m_byte_limit, m_bytes_in_flight);
+        if (head_waits)
+          continue;
+      }
 
       queue.erase(queue.begin() + nx::cast<isize>(i));
       request->charged = cancelled ? 0 : charge;
