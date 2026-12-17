@@ -12,8 +12,10 @@
 #include <process.h>
 #elif NX_PLATFORM_POSIX
 #include <cerrno>
+#include <csignal>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -65,7 +67,44 @@ unsigned __stdcall thread_entry(void *arg) {
   return 0;
 }
 #elif NX_PLATFORM_POSIX
+// A thread or fiber that overflows its stack needs another to report on.
+class signal_stack {
+public:
+  static constexpr usize BYTES = 64 * 1024;
+
+  signal_stack() noexcept {
+    void *const memory = ::mmap(nullptr, BYTES, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED)
+      return;
+    stack_t alt = {};
+    alt.ss_sp = memory;
+    alt.ss_size = BYTES;
+    if (::sigaltstack(&alt, nullptr) != 0) {
+      ::munmap(memory, BYTES);
+      return;
+    }
+    m_memory = memory;
+  }
+
+  ~signal_stack() {
+    if (m_memory == nullptr)
+      return;
+    stack_t off = {};
+    off.ss_flags = SS_DISABLE;
+    ::sigaltstack(&off, nullptr);
+    ::munmap(m_memory, BYTES);
+  }
+
+  signal_stack(const signal_stack &) = delete;
+  signal_stack &operator=(const signal_stack &) = delete;
+
+private:
+  void *m_memory = nullptr;
+};
+
 void *thread_entry(void *arg) {
+  const signal_stack alt;
   auto *start = nx::cast<thread_start *>(arg);
   apply_start_options(*start);
   thread::entry_fn fn = std::move(start->fn);

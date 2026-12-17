@@ -166,6 +166,9 @@ TEST_CASE("crash: (child) a hang") {
   config.directory = where;
   config.application = "nxtest";
   REQUIRE(nx::crash::install(config));
+  nx::crash::note("level", "the hung one");
+  nx::logi(nx::log::system, "hang test: a line from before the hang");
+  nx::log::flush();
   REQUIRE(nx::crash::start_hang_watch(300));
   nx::thread stuck([] {
     nx::this_thread::set_name("stuck-thread");
@@ -201,6 +204,8 @@ TEST_CASE("crash: a hang ends the process with a report of every thread") {
   CHECK(text.find("=== hang report ===") != nx::string_view::npos);
   CHECK(text.find("no frame for") != nx::string_view::npos);
   CHECK(text.find("application  : nxtest") != nx::string_view::npos);
+  CHECK(text.find("level : the hung one") != nx::string_view::npos);
+  CHECK(text.find("a line from before the hang") != nx::string_view::npos);
   const usize stuck = text.find("stuck-thread");
   REQUIRE(stuck != nx::string_view::npos);
   // The stuck thread's stack reaches this executable's own code.

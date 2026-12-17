@@ -3,6 +3,10 @@
 #include "core/foundation/threading/sync.h"
 #include "core/foundation/threading/thread.h"
 
+#if NX_PLATFORM_POSIX
+#include <csignal>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -11,6 +15,33 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+
+TEST_CASE("thread: every thread has its own signal stack") {
+#if NX_PLATFORM_POSIX
+  std::atomic<int> enabled{0};
+  std::atomic<int> looked{0};
+  std::atomic<uintptr_t> first{0};
+  std::atomic<uintptr_t> second{0};
+  const auto look = [&](std::atomic<uintptr_t> &where) {
+    stack_t current = {};
+    if (::sigaltstack(nullptr, &current) == 0 &&
+        (current.ss_flags & SS_DISABLE) == 0 && current.ss_size >= 32 * 1024)
+      enabled.fetch_add(1);
+    where.store(reinterpret_cast<uintptr_t>(current.ss_sp));
+    looked.fetch_add(1);
+    while (looked.load() < 2)
+      nx::this_thread::yield();
+  };
+  {
+    nx::thread a([&] { look(first); });
+    nx::thread b([&] { look(second); });
+  }
+  CHECK(enabled.load() == 2);
+  CHECK(first.load() != second.load());
+#else
+  SKIP("signal stacks are POSIX");
+#endif
+}
 
 TEST_CASE("thread: a default-constructed thread is not joinable") {
   nx::thread t;

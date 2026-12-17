@@ -564,5 +564,6 @@ every compiler and backend. Reference and differences from glm:
   zero FPCR), not its creator's.
 - JNI strings are modified UTF-8 converted byte for byte: embedded nulls and
   supplementary characters do not round-trip exactly.
-- The POSIX crash handler's alternate signal stack is set on the installing
-  thread only, so a stack overflow elsewhere has no stack to report on.
+- A thread POSIX did not start through `nx::thread`, other than the one that
+  installs `nx::crash`, has no signal stack: a stack overflow there ends the
+  process without a report.

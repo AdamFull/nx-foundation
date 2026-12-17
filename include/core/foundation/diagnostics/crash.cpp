@@ -286,21 +286,10 @@ void gather_preamble(const Config &config) {
   s.preamble_length = used;
 }
 
-void write_notes(Out &out, const bool best_effort = false) noexcept {
-  State &s = state();
-  Note snapshot[NOTE_CAPACITY];
-  if (best_effort) {
-    if (!s.notes_mutex.try_lock())
-      return;
-  } else {
-    s.notes_mutex.lock();
-  }
-  for (usize i = 0; i < NOTE_CAPACITY; ++i)
-    snapshot[i] = s.notes[i];
-  s.notes_mutex.unlock();
-
+void write_note_list(Out &out, const Note *const notes) noexcept {
   bool any = false;
-  for (const Note &note : snapshot) {
+  for (usize i = 0; i < NOTE_CAPACITY; ++i) {
+    const Note &note = notes[i];
     if (!note.occupied)
       continue;
     if (!any) {
@@ -314,35 +303,34 @@ void write_notes(Out &out, const bool best_effort = false) noexcept {
   }
 }
 
-void write_tail(Out &out, const bool best_effort = false) noexcept {
+/// best_effort is for a crash, a signal handler included: it takes no lock it
+/// would wait for and copies nothing onto a stack that may be the signal's.
+void write_notes(Out &out, const bool best_effort = false) noexcept {
   State &s = state();
-  if (!s.tail_enabled.load(std::memory_order_acquire))
-    return;
-
-  TailRecord snapshot[LOG_TAIL_CAPACITY];
   if (best_effort) {
-    if (!s.tail_mutex.try_lock())
+    if (!s.notes_mutex.try_lock())
       return;
-  } else {
-    s.tail_mutex.lock();
-  }
-  const u64 written = s.tail_written;
-  if (written == 0) {
-    s.tail_mutex.unlock();
+    write_note_list(out, s.notes);
+    s.notes_mutex.unlock();
     return;
   }
+  Note snapshot[NOTE_CAPACITY];
+  s.notes_mutex.lock();
+  for (usize i = 0; i < NOTE_CAPACITY; ++i)
+    snapshot[i] = s.notes[i];
+  s.notes_mutex.unlock();
+  write_note_list(out, snapshot);
+}
 
-  const u64 count = written < LOG_TAIL_CAPACITY ? written : LOG_TAIL_CAPACITY;
-  for (u64 i = 0; i < count; ++i)
-    snapshot[i] = s.tail[(written - count + i) % LOG_TAIL_CAPACITY];
-  s.tail_mutex.unlock();
-
+void write_tail_list(Out &out, const TailRecord *const records,
+                     const u64 count, const u64 first) noexcept {
+  State &s = state();
   out.text("\n--- log (most recent ");
   out.dec(count);
   out.text(") ---\n");
 
   for (u64 i = 0; i < count; ++i) {
-    const TailRecord &record = snapshot[i];
+    const TailRecord &record = records[(first + i) % LOG_TAIL_CAPACITY];
     // Milliseconds since the process started, because turning a wall-clock
     // epoch into a date needs libc calls a handler must not make.
     const u64 since = record.timestamp_ns > s.started_wall_ns
@@ -358,6 +346,35 @@ void write_tail(Out &out, const bool best_effort = false) noexcept {
     out.text(record.message, record.length);
     out.nl();
   }
+}
+
+void write_tail(Out &out, const bool best_effort = false) noexcept {
+  State &s = state();
+  if (!s.tail_enabled.load(std::memory_order_acquire))
+    return;
+
+  if (best_effort) {
+    if (!s.tail_mutex.try_lock())
+      return;
+  } else {
+    s.tail_mutex.lock();
+  }
+  const u64 written = s.tail_written;
+  const u64 count = written < LOG_TAIL_CAPACITY ? written : LOG_TAIL_CAPACITY;
+  if (count == 0) {
+    s.tail_mutex.unlock();
+    return;
+  }
+  if (best_effort) {
+    write_tail_list(out, s.tail, count, written - count);
+    s.tail_mutex.unlock();
+    return;
+  }
+  TailRecord snapshot[LOG_TAIL_CAPACITY];
+  for (u64 i = 0; i < count; ++i)
+    snapshot[i] = s.tail[(written - count + i) % LOG_TAIL_CAPACITY];
+  s.tail_mutex.unlock();
+  write_tail_list(out, snapshot, count, 0);
 }
 
 void write_runtime(Out &out) noexcept {
@@ -463,6 +480,8 @@ void handle_signal(const int number, siginfo_t *const info,
       out.text(s.preamble, s.preamble_length);
       out.text("\nUse the OS tombstone/core dump for the crashing thread's "
                "registers and backtrace.\n");
+      write_notes(out, true);
+      write_tail(out, true);
     }
     close_report(handle);
   }
@@ -477,12 +496,14 @@ void handle_signal(const int number, siginfo_t *const info,
 }
 
 void install_handlers() {
-  stack_t alt = {};
-  alt.ss_sp = g_alt_stack;
-  alt.ss_size = sizeof(g_alt_stack);
-  alt.ss_flags = 0;
-  // Without this a stack overflow has no stack left to report itself on.
-  ::sigaltstack(&alt, nullptr);
+  stack_t current = {};
+  if (::sigaltstack(nullptr, &current) != 0 ||
+      (current.ss_flags & SS_DISABLE) != 0) {
+    stack_t alt = {};
+    alt.ss_sp = g_alt_stack;
+    alt.ss_size = sizeof(g_alt_stack);
+    ::sigaltstack(&alt, nullptr);
+  }
 
   struct sigaction action = {};
   action.sa_sigaction = &handle_signal;
