@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -432,6 +433,9 @@ public:
 
   [[nodiscard]] bool empty() const noexcept { return m_size == 0; }
   [[nodiscard]] usize size() const noexcept { return m_size; }
+  [[nodiscard]] usize max_size() const noexcept {
+    return capacity_to_growth(max_capacity());
+  }
   [[nodiscard]] usize capacity() const noexcept { return m_capacity; }
   [[nodiscard]] usize bucket_count() const noexcept { return m_capacity; }
   [[nodiscard]] f32 load_factor() const noexcept {
@@ -582,6 +586,8 @@ public:
   void reserve(const usize n) {
     if (n == 0)
       return;
+    if (n > max_size())
+      throw std::length_error("hash table reserve exceeds max_size()");
     usize target = normalize_capacity(growth_to_lowerbound_capacity(n));
     target = max(target, min_capacity());
     while (capacity_to_growth(target) < n)
@@ -591,6 +597,8 @@ public:
   }
 
   void rehash(const usize n) {
+    if (n > max_capacity())
+      throw std::length_error("hash table rehash exceeds max_size()");
     const usize lower = growth_to_lowerbound_capacity(m_size);
     usize target = normalize_capacity(max(n, lower));
     if (m_size != 0)
@@ -733,6 +741,12 @@ private:
 
   static constexpr usize normalize_capacity(const usize n) noexcept {
     return n ? (~usize{0} >> static_cast<usize>(std::countl_zero(n))) : 1;
+  }
+  [[nodiscard]] usize max_capacity() const noexcept {
+    const usize limit =
+        min(slot_traits::max_size(slot_allocator(m_alloc)),
+            ctrl_traits::max_size(ctrl_allocator(m_alloc)) - 1 - CLONED);
+    return limit == ~usize{0} ? limit : std::bit_floor(limit + 1) - 1;
   }
   static constexpr usize min_capacity() noexcept {
     return normalize_capacity(group::WIDTH - 1);

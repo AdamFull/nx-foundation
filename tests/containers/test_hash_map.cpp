@@ -524,6 +524,22 @@ TEST_CASE("hash_map: reserve pre-allocates without rehashing later") {
   CHECK(m.capacity() == cap);
 }
 
+TEST_CASE(
+    "hash_map: a reserve or rehash past max_size throws and keeps the map") {
+  map_t m;
+  m[1] = 10;
+  const usize cap = m.capacity();
+  CHECK(m.max_size() > 0);
+  CHECK_THROWS_AS(m.reserve(~usize{0}), std::length_error);
+  CHECK_THROWS_AS(m.reserve(m.max_size() + 1), std::length_error);
+  CHECK_THROWS_AS(m.rehash(~usize{0}), std::length_error);
+  CHECK(m.capacity() == cap);
+  CHECK(m.size() == 1);
+  CHECK(m.at(1) == 10);
+  m[2] = 20;
+  CHECK(m.at(2) == 20);
+}
+
 TEST_CASE("hash_map: rehash keeps every element reachable") {
   map_t m;
   for (int i = 0; i < 300; ++i)
