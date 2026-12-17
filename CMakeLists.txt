@@ -241,6 +241,7 @@ set(NX_FOUNDATION_SOURCES
   diagnostics/crash.cpp
   diagnostics/diagnostic.cpp
   diagnostics/log.cpp
+  strings/id_string.cpp
   serialization/json.cpp
   serialization/ini.cpp
   serialization/number_parse.cpp

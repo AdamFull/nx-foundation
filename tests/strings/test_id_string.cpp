@@ -250,6 +250,19 @@ TEST_CASE("id_string: distinct strings do not collide across a large corpus") {
   CHECK(ids.size() == texts.size());
 }
 
+TEST_CASE("id_string: a colliding string keeps the first text and is counted") {
+  nx::detail::id_string_pool pool;
+  pool.register_bytes(42, "first");
+  pool.register_bytes(42, "second");
+  pool.register_bytes(42, "first");
+
+  nx::detail::id_string_pool::entry kept{};
+  REQUIRE(pool.lookup(42, kept));
+  CHECK(nx::string_view(kept.data, kept.length) == "first");
+  CHECK(pool.snapshot().collisions == 1);
+  CHECK(pool.snapshot().count == 1);
+}
+
 TEST_CASE("id_string: stats grow as strings are interned") {
   const auto before = nx::id_string_stats();
 

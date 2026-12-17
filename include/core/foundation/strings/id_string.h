@@ -7,6 +7,7 @@
 #include "core/foundation/strings/utf8_string_view.h"
 #include "core/foundation/threading/sync.h"
 
+#include <atomic>
 #include <compare>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,9 @@
 namespace nx {
 
 namespace detail {
+
+void report_id_string_collision(u64 id, string_view kept, string_view refused,
+                                u64 count) noexcept;
 
 [[nodiscard]] constexpr u64 id_string_hash(string_view s) noexcept {
   if (s.empty())
@@ -36,28 +40,35 @@ public:
     usize count;
     usize bytes_used;
     usize page_count;
+    u64 collisions;
   };
+
+  id_string_pool() = default;
+  id_string_pool(const id_string_pool &) = delete;
+  id_string_pool &operator=(const id_string_pool &) = delete;
+  ~id_string_pool() {
+    for (const page &p : m_pages)
+      mem_free(p.base);
+  }
 
   void register_bytes(u64 id, string_view s) {
     if (id == 0)
       return;
-    {
-      scoped_shared_lock read(m_mutex);
-      if (const auto it = m_map.find(id); it != m_map.end()) {
-        NX_ASSERT(
-            string_view(it->second.data, it->second.length) == s &&
-            "nx::id_string: 64-bit hash collision between distinct strings");
+    entry kept;
+    if (!lookup(id, kept)) {
+      scoped_lock write(m_mutex);
+      const auto it = m_map.find(id);
+      if (it == m_map.end()) {
+        m_map.emplace(id, store(s));
         return;
       }
+      kept = it->second;
     }
-    scoped_lock write(m_mutex);
-    if (const auto it = m_map.find(id); it != m_map.end()) {
-      NX_ASSERT(
-          string_view(it->second.data, it->second.length) == s &&
-          "nx::id_string: 64-bit hash collision between distinct strings");
-      return;
-    }
-    m_map.emplace(id, store(s));
+    const string_view kept_text(kept.data, kept.length);
+    if (kept_text != s)
+      report_id_string_collision(
+          id, kept_text, s,
+          m_collisions.fetch_add(1, std::memory_order_relaxed) + 1);
   }
 
   [[nodiscard]] u64 intern(string_view s) {
@@ -84,7 +95,8 @@ public:
     usize used = 0;
     for (const page &p : m_pages)
       used += p.used;
-    return stats{m_map.size(), used, m_pages.size()};
+    return stats{m_map.size(), used, m_pages.size(),
+                 m_collisions.load(std::memory_order_relaxed)};
   }
 
 private:
@@ -113,6 +125,7 @@ private:
   }
 
   mutable rw_lock m_mutex;
+  std::atomic<u64> m_collisions{0};
   hash_map<u64, entry> m_map;
   vector<page> m_pages;
 };
