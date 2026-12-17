@@ -468,10 +468,23 @@ TEST_CASE("vfs resolve_beside refuses backslashes, drives and streams") {
         "\\shared\\a.png");
 }
 
+TEST_CASE("vfs refuses segments Windows would read as another name") {
+  for (const nx::string_view bad :
+       {"/a/con", "/a/CON.txt", "/nul", "/a/Aux.ini", "/prn/x", "/com1",
+        "/a/LPT9.log", "/a/name.", "/a/name ", "/a/..."})
+    CHECK(vfs::detail::canon_vpath(bad).empty());
+  for (const nx::string_view good :
+       {"/a/console", "/a/com0", "/a/com10", "/a/lpt", "/a/.hidden",
+        "/a/name.txt", "/a/con_main.luau", "/a/nul_check"})
+    CHECK_FALSE(vfs::detail::canon_vpath(good).empty());
+}
+
 TEST_CASE("vfs names the user's own folders, however a path reaches them") {
   for (const nx::string_view inside :
        {"/data", "/data/", "/data/saves/a.nxsave", "data/x",
-        "/scripts/../data/x", "/legacy-data/old.ini", "\\data\\x", "/../x"})
+        "/scripts/../data/x", "/legacy-data/old.ini", "\\data\\x", "/../x",
+        "/DATA/saves/a.nxsave", "/Data", "/Legacy-Data/old.ini",
+        "/data./x", "/data /x"})
     CHECK(vfs::in_user_data(inside));
   for (const nx::string_view outside :
        {"/", "/scripts/main.luau", "/database/x", "/datafile", "/shaders/data",

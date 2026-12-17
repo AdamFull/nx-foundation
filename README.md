@@ -253,9 +253,9 @@ paths.
 - `resolve_beside(file, reference)`: a referenced path made absolute; a
   relative one stays in the file's folder (no empty, `.` or `..` parts).
 - `in_user_data(path)`: whether a canonical path lies in `USER_DATA_ROOT`
-  (`/data`) or `LEGACY_DATA_ROOT` (`/legacy-data`), the user's folders on
-  every platform. Their files are the user's to change, so code loaders
-  refuse them; a path that cannot be made canonical counts as inside.
+  (`/data`) or `LEGACY_DATA_ROOT` (`/legacy-data`), in any case, the user's
+  folders on every platform. Their files are the user's to change, so code
+  loaders refuse them; a path that cannot be made canonical counts as inside.
 
 ### ZIP archives
 

@@ -308,9 +308,10 @@ bool in_user_data(const path_view vpath) {
   const nx::string v = detail::canon_vpath(vpath);
   if (v.empty())
     return true;
+  // Case-blind: on a case-insensitive host "/DATA" may reach the same folder.
+  const nx::string_view first = v.view().substr(0, v.view().find('/', 1));
   for (const nx::string_view root : {USER_DATA_ROOT, LEGACY_DATA_ROOT})
-    if (v.view() == root ||
-        (v.view().starts_with(root) && v.view()[root.size()] == '/'))
+    if (detail::ascii_iequals(first, root))
       return true;
   return false;
 }

@@ -20,14 +20,44 @@ struct NativeReadFile {
 /// another kind, whose stat may block.
 [[nodiscard]] bool resolve_native_read(path_view vpath, NativeReadFile &out);
 
+[[nodiscard]] constexpr char ascii_lower(const char c) noexcept {
+  return c >= 'A' && c <= 'Z' ? nx::cast<char>(c - 'A' + 'a') : c;
+}
+
+[[nodiscard]] constexpr bool ascii_iequals(const nx::string_view a,
+                                           const nx::string_view b) noexcept {
+  if (a.size() != b.size())
+    return false;
+  for (usize i = 0; i < a.size(); ++i)
+    if (ascii_lower(a[i]) != ascii_lower(b[i]))
+      return false;
+  return true;
+}
+
+/// Windows opens a device for these names, whatever the extension.
+[[nodiscard]] constexpr bool
+windows_device_name(const nx::string_view seg) noexcept {
+  const nx::string_view base = seg.substr(0, seg.find('.'));
+  for (const nx::string_view name : {"con", "prn", "aux", "nul"})
+    if (ascii_iequals(base, name))
+      return true;
+  return base.size() == 4 && base[3] >= '1' && base[3] <= '9' &&
+         (ascii_iequals(base.substr(0, 3), "com") ||
+          ascii_iequals(base.substr(0, 3), "lpt"));
+}
+
 /// A virtual path segment names an entry under its parent and nothing else: a
-/// ':' would let a host device read it as a drive ("C:") or a Windows stream.
+/// ':' would let a host device read it as a drive ("C:") or a Windows stream,
+/// and Windows drops a trailing '.' or ' ', so two spellings would name one
+/// file.
 [[nodiscard]] constexpr bool
 valid_vsegment(const nx::string_view seg) noexcept {
   for (const char c : seg)
     if (c == ':' || c == '\0')
       return false;
-  return true;
+  if (!seg.empty() && (seg.back() == '.' || seg.back() == ' '))
+    return false;
+  return !windows_device_name(seg);
 }
 
 /// "/a/b" for any spelling of a virtual path, '\\' as well as '/' separating;
