@@ -465,6 +465,24 @@ TEST_CASE("stable_pool: self-assignment leaves the pool intact") {
   CHECK(p[a] == 1);
 }
 
+TEST_CASE("stable_pool: inserting past the index space throws, not aliases") {
+  using tiny = nx::basic_handle<u16, 3>;
+  nx::stable_pool<int, tiny> p;
+  std::vector<tiny> handles;
+  for (int i = 0; i < int(tiny::null_index); ++i)
+    handles.push_back(p.insert(i));
+  CHECK_THROWS_AS((void)p.insert(99), std::length_error);
+  CHECK(p.size() == tiny::null_index);
+  for (int i = 0; i < int(handles.size()); ++i) {
+    CHECK(handles[usize(i)].index() < tiny::null_index);
+    CHECK(p[handles[usize(i)]] == i);
+  }
+  REQUIRE(p.erase(handles[2]));
+  const tiny again = p.insert(7);
+  CHECK(again.index() == handles[2].index());
+  CHECK(p[again] == 7);
+}
+
 TEST_CASE("stable_pool: a slot retires once its version saturates") {
   using tiny = nx::basic_handle<u16, 15>;
   nx::stable_pool<int, tiny> p;

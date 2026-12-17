@@ -208,11 +208,12 @@ private:
       m_free.pop_back();
       return idx;
     }
-    NX_ASSERT(m_sparse.size() < Handle::null_index &&
-              "slot_map: index space exhausted");
+    if (m_sparse.size() >= Handle::null_index)
+      throw std::length_error("slot_map: index space exhausted");
+    if (m_free.capacity() <= m_sparse.size())
+      m_free.reserve(max(m_sparse.size() + 1, m_free.capacity() * 2));
     const repr idx = nx::cast<repr>(m_sparse.size());
     m_sparse.push_back(sparse_slot{0, free_sentinel});
-    m_free.reserve(m_sparse.size());
     return idx;
   }
 

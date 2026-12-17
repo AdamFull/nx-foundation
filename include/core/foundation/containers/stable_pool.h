@@ -312,15 +312,16 @@ private:
 
   void add_page() {
     const usize base = m_capacity;
-    NX_ASSERT(base < Handle::null_index &&
-              "stable_pool: index space exhausted");
+    if (base >= Handle::null_index)
+      throw std::length_error("stable_pool: index space exhausted");
+    const usize usable = min(page_size, Handle::null_index - base);
     slot *page = slot_alloc_traits::allocate(m_salloc, page_size);
     for (usize i = 0; i < page_size; ++i) {
       slot &s = page[i];
       s.version = 0;
-      s.st = state::free;
+      s.st = i < usable ? state::free : state::retired;
       s.next_free =
-          (i + 1 < page_size) ? nx::cast<repr>(base + i + 1) : m_free_head;
+          (i + 1 < usable) ? nx::cast<repr>(base + i + 1) : m_free_head;
     }
     m_pages.push_back(page);
     m_capacity += page_size;

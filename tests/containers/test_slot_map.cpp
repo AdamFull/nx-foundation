@@ -3,6 +3,7 @@
 #include "core/foundation/containers/slot_map.h"
 
 #include <algorithm>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -526,6 +527,55 @@ TEST_CASE("slot_map: works with a tagged handle type") {
   CHECK(m.contains(h));
   REQUIRE(m.erase(h));
   CHECK(m.empty());
+}
+
+namespace {
+usize g_counted_allocations = 0;
+
+template <typename T> struct counting_allocator {
+  using value_type = T;
+  counting_allocator() = default;
+  template <typename U>
+  counting_allocator(const counting_allocator<U> &) noexcept {}
+  T *allocate(const usize n) {
+    ++g_counted_allocations;
+    return std::allocator<T>{}.allocate(n);
+  }
+  void deallocate(T *p, const usize n) noexcept {
+    std::allocator<T>{}.deallocate(p, n);
+  }
+  template <typename U>
+  bool operator==(const counting_allocator<U> &) const noexcept {
+    return true;
+  }
+};
+} // namespace
+
+TEST_CASE("slot_map: filling grows its storage geometrically") {
+  nx::slot_map<int, nx::handle32, counting_allocator<int>> m;
+  g_counted_allocations = 0;
+  for (int i = 0; i < 4096; ++i)
+    (void)m.insert(i);
+  CHECK(m.size() == 4096);
+  CHECK(g_counted_allocations < 100);
+}
+
+TEST_CASE("slot_map: inserting past the index space throws, not aliases") {
+  using tiny = nx::basic_handle<u16, 3>;
+  nx::slot_map<int, tiny> m;
+  std::vector<tiny> handles;
+  for (int i = 0; i < int(tiny::null_index); ++i)
+    handles.push_back(m.insert(i));
+  CHECK_THROWS_AS((void)m.insert(99), std::length_error);
+  CHECK(m.size() == tiny::null_index);
+  for (int i = 0; i < int(handles.size()); ++i) {
+    CHECK(handles[usize(i)].index() < tiny::null_index);
+    CHECK(m[handles[usize(i)]] == i);
+  }
+  REQUIRE(m.erase(handles[2]));
+  const tiny again = m.insert(7);
+  CHECK(again.index() == handles[2].index());
+  CHECK(m[again] == 7);
 }
 
 TEST_CASE("slot_map: a slot retires once its version saturates") {
