@@ -707,6 +707,44 @@ TEST_CASE("fiber scheduler: a yield with its lane full does not spin forever") {
   CHECK(ran.load() == JOBS);
 }
 
+TEST_CASE("fiber scheduler: a fiber waiting for room on main frees its "
+          "worker") {
+  using clock = std::chrono::steady_clock;
+  nx::fiber::scheduler scheduler({.worker_count = 1});
+  struct Shared {
+    nx::fiber::scheduler *scheduler;
+    std::atomic<u32> on_main{0};
+    std::atomic<bool> other_ran{false};
+    nx::fiber::counter main_jobs{0};
+  } shared{&scheduler};
+  const nx::fiber::job flood{
+      [](void *arg) {
+        auto &s = *static_cast<Shared *>(arg);
+        const nx::fiber::job leaf{
+            [](void *a) { static_cast<Shared *>(a)->on_main.fetch_add(1); },
+            &s};
+        // One more than main's queue holds, while main is not serving it.
+        const std::vector<nx::fiber::job> jobs(1024 + 1, leaf);
+        s.scheduler->run_on_main(jobs, &s.main_jobs);
+      },
+      &shared};
+  const nx::fiber::job other{
+      [](void *arg) { static_cast<Shared *>(arg)->other_ran.store(true); },
+      &shared};
+  nx::fiber::counter done;
+  scheduler.run({&flood, 1}, &done);
+  scheduler.run({&other, 1}, &done);
+
+  const auto deadline = clock::now() + std::chrono::seconds(2);
+  while (!shared.other_ran.load() && clock::now() < deadline)
+    nx::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK(shared.other_ran.load());
+
+  scheduler.wait(done);
+  scheduler.wait(shared.main_jobs);
+  CHECK(shared.on_main.load() == 1024u + 1u);
+}
+
 TEST_CASE("fiber scheduler: the pool's fiber_local slot is apart from the "
           "caller's") {
   nx::fiber::scheduler scheduler({.worker_count = 2});

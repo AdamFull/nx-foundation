@@ -507,7 +507,11 @@ void SchedulerState::submit(std::span<const job> jobs, fiber::counter *counter,
           execute(work);
           break;
         }
-        this_thread::yield();
+        // A fiber lets its worker run other jobs, which main may wait for.
+        if (worker && worker->current != &worker->thread_fiber)
+          suspend(After::Yield);
+        else
+          this_thread::yield();
       }
       continue;
     }
