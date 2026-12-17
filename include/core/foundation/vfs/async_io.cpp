@@ -253,15 +253,22 @@ io_result<nx::blob<u8>> AsyncIoContext::read_range(const path_view path,
 
 AsyncIoService::AsyncIoService(thread_pool &workers,
                                const AsyncIoConfig &config)
-    : m_workers(&workers), m_byte_limit(config.byte_limit),
+    : AsyncIoService(workers, config,
+                     config.enable_native_backend
+                         ? detail::make_native_async_io(config.thread_name)
+                         : nullptr) {}
+
+AsyncIoService::AsyncIoService(thread_pool &workers,
+                               const AsyncIoConfig &config,
+                               nx::unique_ptr<detail::NativeAsyncIo> native)
+    : m_workers(&workers), m_native(std::move(native)),
+      m_byte_limit(config.byte_limit),
       m_native_limit(nx::max(1u, config.max_concurrent_requests)) {
   const u32 blocking = workers.blocking_thread_count();
   m_fallback_limit = nx::max(1u, config.max_concurrent_requests);
   if (blocking > 1)
     m_fallback_limit = nx::min(m_fallback_limit, blocking - 1);
   m_thread_bound = blocking == 0 ? std::numeric_limits<u32>::max() : blocking;
-  if (config.enable_native_backend)
-    m_native = detail::make_native_async_io(config.thread_name);
 }
 
 AsyncIoService::~AsyncIoService() { shutdown(); }
@@ -495,28 +502,33 @@ void AsyncIoService::pump_native() noexcept {
       if (request == nullptr)
         return;
       request->started_at_ns = m_workload.start(request->ticket);
+      m_submitting.add(1);
     }
+    submit_native(request);
+    m_submitting.decrement();
+  }
+}
 
-    if (request->cancellation.stop_requested()) {
-      complete_native(request, err(file_error{io_error::Interrupted, 0}), true);
-      continue;
-    }
+void AsyncIoService::submit_native(NativeRequest *request) noexcept {
+  if (request->cancellation.stop_requested()) {
+    complete_native(request, err(file_error{io_error::Interrupted, 0}), true);
+    return;
+  }
 
-    detail::NativeAsyncReadRequest native_request{
-        .path = std::move(request->path),
-        .offset = request->offset,
-        .size = request->size,
-        .cancellation = request->cancellation,
-    };
-    detail::NativeAsyncReadCompletion completion(
-        [this, request](io_result<nx::blob<u8>> bytes,
-                        const bool cancelled) mutable {
-          complete_native(request, std::move(bytes), cancelled);
-        });
-    if (!m_native->submit(std::move(native_request), std::move(completion))) {
-      complete_native(request, err(file_error{io_error::OpenFailed, 0}),
-                      m_stopping.load(std::memory_order_acquire));
-    }
+  detail::NativeAsyncReadRequest native_request{
+      .path = std::move(request->path),
+      .offset = request->offset,
+      .size = request->size,
+      .cancellation = request->cancellation,
+  };
+  detail::NativeAsyncReadCompletion completion(
+      [this, request](io_result<nx::blob<u8>> bytes,
+                      const bool cancelled) mutable {
+        complete_native(request, std::move(bytes), cancelled);
+      });
+  if (!m_native->submit(std::move(native_request), std::move(completion))) {
+    complete_native(request, err(file_error{io_error::OpenFailed, 0}),
+                    m_stopping.load(std::memory_order_acquire));
   }
 }
 
@@ -780,6 +792,7 @@ void AsyncIoService::shutdown() noexcept {
       break;
     complete_native(pending, err(file_error{io_error::Interrupted, 0}), true);
   }
+  fiber::wait(m_submitting);
   if (m_native)
     m_native->shutdown();
   m_native.reset();

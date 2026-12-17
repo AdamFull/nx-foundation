@@ -6,6 +6,7 @@
 
 #include "core/foundation/strings/format.h"
 #include "core/foundation/vfs/async_io.h"
+#include "core/foundation/vfs/native_async_io.h"
 
 #include <algorithm>
 #include <atomic>
@@ -355,6 +356,72 @@ TEST_CASE("async vfs: requests leave one blocking-service thread for others") {
   second.get();
   CHECK(second_started.load());
   io.shutdown();
+}
+
+namespace {
+
+struct submit_gate {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> open{false};
+  std::atomic<bool> shut{false};
+  std::atomic<bool> submit_outlived_backend{false};
+};
+
+class gated_backend final : public nx::vfs::detail::NativeAsyncIo {
+public:
+  explicit gated_backend(submit_gate &gate) : m_gate(&gate) {}
+
+  bool submit(
+      nx::vfs::detail::NativeAsyncReadRequest,
+      nx::vfs::detail::NativeAsyncReadCompletion completion) noexcept override {
+    submit_gate *gate = m_gate;
+    gate->entered.store(true);
+    while (!gate->open.load())
+      nx::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (gate->shut.load())
+      gate->submit_outlived_backend.store(true);
+    completion(nx::err(nx::fs::file_error{nx::fs::io_error::Interrupted, 0}), true);
+    return true;
+  }
+  nx::vfs::AsyncIoBackend backend() const noexcept override {
+    return nx::vfs::AsyncIoBackend::Iocp;
+  }
+  void shutdown() noexcept override { m_gate->shut.store(true); }
+
+private:
+  submit_gate *m_gate;
+};
+
+} // namespace
+
+TEST_CASE("async vfs: shutdown waits for a native submit in progress") {
+  using clock = std::chrono::steady_clock;
+  vfs_fixture::scoped_vfs guard;
+  vfs_fixture::temp_dir dir("async_native_submit");
+  REQUIRE(
+      nx::fs::file_write(dir.file("a.bin").view(), nx::vector<u8>(16u, 1u)));
+  REQUIRE(nx::vfs::mount("/", nx::vfs::make_host_device(dir.view())).valid());
+
+  submit_gate gate;
+  nx::vfs::AsyncIoService io(io_workers(), {},
+                             nx::make_unique<gated_backend>(gate));
+  nx::thread reader([&] { (void)io.read("/a.bin"); });
+  const auto deadline = clock::now() + std::chrono::seconds(5);
+  while (!gate.entered.load() && clock::now() < deadline)
+    nx::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK(gate.entered.load());
+
+  nx::thread stopper([&] { io.shutdown(); });
+  const auto grace = clock::now() + std::chrono::milliseconds(200);
+  while (!gate.shut.load() && clock::now() < grace)
+    nx::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK_FALSE(gate.shut.load());
+
+  gate.open.store(true);
+  reader.join();
+  stopper.join();
+  CHECK(gate.shut.load());
+  CHECK_FALSE(gate.submit_outlived_backend.load());
 }
 
 TEST_CASE("async vfs: shutdown cancels queued requests and waits for them") {

@@ -179,6 +179,9 @@ class AsyncIoService {
 public:
   explicit AsyncIoService(thread_pool &workers,
                           const AsyncIoConfig &config = {});
+  /// Uses @p native as the kernel backend instead of the platform's.
+  AsyncIoService(thread_pool &workers, const AsyncIoConfig &config,
+                 nx::unique_ptr<detail::NativeAsyncIo> native);
   ~AsyncIoService();
 
   AsyncIoService(const AsyncIoService &) = delete;
@@ -305,6 +308,7 @@ private:
                  bool whole_read, bool charge_budget,
                  thread_pool *continuation_pool);
   void pump_native() noexcept;
+  void submit_native(NativeRequest *request) noexcept;
   void complete_native(NativeRequest *request, io_result<nx::blob<u8>> result,
                        bool cancelled) noexcept;
   [[nodiscard]] NativeRequest *take_ready_native_locked() noexcept;
@@ -350,6 +354,9 @@ private:
   nx::vector<fiber::counter *> m_readmit;
   /// Fallback requests submitted and not yet finished; shutdown waits on it.
   fiber::counter m_outstanding;
+  /// Native requests taken and not yet handed to m_native; shutdown waits on
+  /// it before the backend goes.
+  fiber::counter m_submitting;
   /// For each path a write or removal is running or queued for, under
   /// m_budget_lock, those asked for after it.
   nx::string_map<nx::vector<PendingChange>> m_changes;
