@@ -773,8 +773,9 @@ public:
 
   template <typename C, typename... Args> C &emplace(Entity e, Args &&...args) {
     using T = std::remove_cv_t<C>;
+    if (!alive(e))
+      throw std::invalid_argument("registry::emplace: entity not alive");
     auto &store = assure<T>();
-    NX_ASSERT(alive(e) && "registry::emplace: entity not alive");
     NX_ASSERT(!store.contains(e) &&
               "registry::emplace: entity already has the component");
     // Released, a second emplace replaces the component: observers see an
@@ -794,8 +795,10 @@ public:
   template <typename C, typename... Args>
   C &emplace_or_replace(Entity e, Args &&...args) {
     using T = std::remove_cv_t<C>;
+    if (!alive(e))
+      throw std::invalid_argument(
+          "registry::emplace_or_replace: entity not alive");
     auto &store = assure<T>();
-    NX_ASSERT(alive(e) && "registry::emplace_or_replace: entity not alive");
     if (T *p = store.try_get(e)) {
       *p = T(std::forward<Args>(args)...);
       if (store.m_on_update.empty())

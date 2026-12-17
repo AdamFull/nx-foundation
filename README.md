@@ -474,7 +474,8 @@ any other line is `Invalid`, so an HTTP request sent to a loopback service
 `basic_registry<Entity, Alloc>` template) is an allocator-aware ECS over
 versioned handles on `nx::sparse_set`, with O(1) add/get/remove, views and
 cached queries, a parent-child hierarchy and statistics. Components are
-registered first; an unregistered one throws `std::logic_error`. Views walk
+registered first; an unregistered one throws `std::logic_error`, and
+`emplace` on a dead entity `std::invalid_argument`. Views walk
 in storage order, which callers may rely on. An `each` callback may remove or
 destroy its entity. `each_in(first, last, fn)` walks positions of the same
 storage (`size_hint()` of them), so disjoint ranges may run on several

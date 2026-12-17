@@ -319,6 +319,29 @@ TEST_CASE("ecs: get with several types returns a tuple") {
   CHECK(cv.dy == 4);
 }
 
+TEST_CASE("ecs: adding a component to a dead entity throws and touches no "
+          "live one") {
+  fixture f;
+  const entity_t dead = f.reg.create();
+  f.reg.destroy(dead);
+  const entity_t live = f.reg.create();
+  CHECK(live.index() == dead.index());
+  f.reg.emplace<Position>(live, Position{1, 2});
+
+  CHECK_THROWS_AS(f.reg.emplace<Position>(dead, Position{7, 7}),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(f.reg.emplace<Velocity>(dead, Velocity{3, 3}),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(f.reg.emplace_or_replace<Position>(dead, Position{8, 8}),
+                  std::invalid_argument);
+  CHECK(f.reg.try_emplace_or_replace<Position>(dead, Position{9, 9}) ==
+        nullptr);
+
+  CHECK(f.reg.get<Position>(live).x == 1);
+  CHECK_FALSE(f.reg.has<Velocity>(live));
+  CHECK(f.reg.alive(live));
+}
+
 TEST_CASE("ecs: try_get and has are safe for absent, stale and unregistered") {
   fixture f;
   const entity_t e = f.reg.create();
