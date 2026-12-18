@@ -37,13 +37,13 @@ concept radix_key =
 template <typename T>
 concept radix_value = std::is_trivially_copyable_v<T>;
 
-/// sort_by_key sorts 32-bit keys; a wider or signed key would be cut or
-/// reordered on the way in.
-template <typename F, typename T>
+/// sort_by_key sorts keys of its scratch's Key width; a wider or signed key
+/// would be cut or reordered on the way in.
+template <typename F, typename T, typename Key = u32>
 concept sort_key_fn =
     std::invocable<F &, const T &> &&
     std::unsigned_integral<std::invoke_result_t<F &, const T &>> &&
-    sizeof(std::invoke_result_t<F &, const T &>) <= sizeof(u32);
+    sizeof(std::invoke_result_t<F &, const T &>) <= sizeof(Key);
 
 namespace detail {
 
@@ -181,7 +181,10 @@ public:
     static constexpr usize probes[] = {16384,  32768,  49152,  65536, 98304,
                                        131072, 196608, 262144, 393216};
     constexpr usize N = 393216;
-    nx::vector<u32> keys(N), vals(N), ks(N), vs(N);
+    using Key = std::invoke_result_t<KeyGen &, usize>;
+    static_assert(radix_key<Key>);
+    nx::vector<Key> keys(N), ks(N);
+    nx::vector<u32> vals(N), vs(N);
     const auto fill = [&](const usize n) {
       for (usize i = 0; i < n; ++i) {
         keys[i] = key_gen(i);
@@ -200,12 +203,12 @@ public:
         const nx::stopwatch watch;
         if (parallel)
           sort_parallel(
-              std::span<u32>(keys.data(), n), std::span<u32>(vals.data(), n),
-              std::span<u32>(ks.data(), n), std::span<u32>(vs.data(), n), pool);
+              std::span<Key>(keys.data(), n), std::span<u32>(vals.data(), n),
+              std::span<Key>(ks.data(), n), std::span<u32>(vs.data(), n), pool);
         else
           radix_sort_pairs(
-              std::span<u32>(keys.data(), n), std::span<u32>(vals.data(), n),
-              std::span<u32>(ks.data(), n), std::span<u32>(vs.data(), n));
+              std::span<Key>(keys.data(), n), std::span<u32>(vals.data(), n),
+              std::span<Key>(ks.data(), n), std::span<u32>(vs.data(), n));
         const f64 us = watch.elapsed().micros_f();
         best = us < best ? us : best;
       }
@@ -358,11 +361,12 @@ private:
 };
 
 /// Buffers sort_by_key reuses between calls. One per caller; not thread-safe.
-template <typename T> struct sort_scratch {
+template <typename T, radix_key Key = u32> struct sort_scratch {
   thread_pool *pool = nullptr;
   radix_context context;
 
-  nx::vector<u32> keys, indices, key_scratch, index_scratch;
+  nx::vector<Key> keys, key_scratch;
+  nx::vector<u32> indices, index_scratch;
   nx::vector<T> gathered;
   /// How many elements `indices` put in order last, for
   /// coherent_sort_by_key_into to start from; zero when nothing is reusable.
@@ -400,13 +404,13 @@ void for_each_index(thread_pool *const pool, const usize count, Body &&body) {
       body(i);
 }
 
-template <typename T, typename KeyFn>
+template <typename T, typename Key, typename KeyFn>
 [[nodiscard]] bool sort_permutation(const std::span<const T> src,
-                                    sort_scratch<T> &s, KeyFn key) {
+                                    sort_scratch<T, Key> &s, KeyFn key) {
   const usize count = src.size();
   s.keys.resize(count);
   s.indices.resize(count);
-  u32 *const keys_out = s.keys.data();
+  Key *const keys_out = s.keys.data();
   u32 *const indices_out = s.indices.data();
   for_each_index(s.pool, count, [&](const usize i) {
     keys_out[i] = key(src[i]);
@@ -420,9 +424,9 @@ template <typename T, typename KeyFn>
 
   s.key_scratch.resize(count);
   s.index_scratch.resize(count);
-  const std::span<u32> keys(s.keys.data(), count);
+  const std::span<Key> keys(s.keys.data(), count);
   const std::span<u32> indices(s.indices.data(), count);
-  const std::span<u32> key_scratch(s.key_scratch.data(), count);
+  const std::span<Key> key_scratch(s.key_scratch.data(), count);
   const std::span<u32> index_scratch(s.index_scratch.data(), count);
   if (s.pool != nullptr)
     s.context.sort(keys, indices, key_scratch, index_scratch, *s.pool);
@@ -431,18 +435,19 @@ template <typename T, typename KeyFn>
   return true;
 }
 
-[[nodiscard]] inline bool pair_less(const u32 key_a, const u32 index_a,
-                                    const u32 key_b,
-                                    const u32 index_b) noexcept {
+template <typename Key>
+[[nodiscard]] bool pair_less(const Key key_a, const u32 index_a,
+                             const Key key_b, const u32 index_b) noexcept {
   return key_a < key_b || (key_a == key_b && index_a < index_b);
 }
 
 /// Insertion-sorts (key, index) pairs by key, ties by index: the order the
 /// stable radix gives.
-inline void insertion_sort_pairs(u32 *const keys, u32 *const indices,
-                                 const usize count) noexcept {
+template <typename Key>
+void insertion_sort_pairs(Key *const keys, u32 *const indices,
+                          const usize count) noexcept {
   for (usize i = 1; i < count; ++i) {
-    const u32 key = keys[i];
+    const Key key = keys[i];
     const u32 index = indices[i];
     usize j = i;
     for (; j > 0 && pair_less(key, index, keys[j - 1], indices[j - 1]); --j) {
@@ -459,17 +464,17 @@ inline void insertion_sort_pairs(u32 *const keys, u32 *const indices,
 /// pass keeps the run still in order and sets aside the elements that moved,
 /// however far; those are sorted alone and merged back. Too many set aside and
 /// it gives up for the radix.
-template <typename T, typename KeyFn>
+template <typename T, typename Key, typename KeyFn>
 [[nodiscard]] bool coherent_permutation(const std::span<const T> src,
-                                        sort_scratch<T> &s, KeyFn key) {
+                                        sort_scratch<T, Key> &s, KeyFn key) {
   const usize count = src.size();
   if (s.ordered != count || s.keys.size() < count)
     return false;
   s.key_scratch.resize(count);
   s.index_scratch.resize(count);
-  u32 *const keys = s.keys.data();
+  Key *const keys = s.keys.data();
   u32 *const indices = s.indices.data();
-  u32 *const side_keys = s.key_scratch.data();
+  Key *const side_keys = s.key_scratch.data();
   u32 *const side_indices = s.index_scratch.data();
   for_each_index(s.pool, count,
                  [&](const usize i) { keys[i] = key(src[indices[i]]); });
@@ -478,13 +483,13 @@ template <typename T, typename KeyFn>
   const usize max_side = count / COHERENT_MAX_SIDE_SHARE;
   usize kept = 0;
   usize side = 0;
-  const auto set_aside = [&](const u32 k, const u32 v) {
+  const auto set_aside = [&](const Key k, const u32 v) {
     side_keys[side] = k;
     side_indices[side] = v;
     ++side;
   };
   for (usize i = 0; i < count; ++i) {
-    const u32 k = keys[i];
+    const Key k = keys[i];
     const u32 v = indices[i];
     if (kept == 0 || !pair_less(k, v, keys[kept - 1], indices[kept - 1])) {
       keys[kept] = k;
@@ -519,9 +524,9 @@ template <typename T, typename KeyFn>
   } else {
     // The run's leftover tail is exactly the scratch a radix needs. By index,
     // then stably by key: ties end in index order.
-    const std::span<u32> by_key(side_keys, side);
+    const std::span<Key> by_key(side_keys, side);
     const std::span<u32> by_index(side_indices, side);
-    const std::span<u32> key_room(keys + kept, side);
+    const std::span<Key> key_room(keys + kept, side);
     const std::span<u32> index_room(indices + kept, side);
     radix_sort_pairs(by_index, by_key, index_room, key_room);
     radix_sort_pairs(by_key, by_index, key_room, index_room);
@@ -548,10 +553,11 @@ template <typename T, typename KeyFn>
 }
 }
 
-/// The radix runs on (key, index) pairs and one gather applies the permutation, so an element is
-/// copied once rather than once per pass.
-template <typename T, sort_key_fn<T> KeyFn>
-void sort_by_key(nx::vector<T> &items, sort_scratch<T> &scratch, KeyFn key) {
+/// The radix runs on (key, index) pairs and one gather applies the permutation,
+/// so an element is copied once rather than once per pass.
+template <typename T, radix_key Key, sort_key_fn<T, Key> KeyFn>
+void sort_by_key(nx::vector<T> &items, sort_scratch<T, Key> &scratch,
+                 KeyFn key) {
   const usize count = items.size();
   scratch.ordered = 0;
   if (count < 2)
@@ -570,9 +576,9 @@ void sort_by_key(nx::vector<T> &items, sort_scratch<T> &scratch, KeyFn key) {
 }
 
 /// Leaves @p dst holding exactly src's elements, in key order.
-template <typename T, sort_key_fn<T> KeyFn>
+template <typename T, radix_key Key, sort_key_fn<T, Key> KeyFn>
 void sort_by_key_into(const std::span<const T> src, nx::vector<T> &dst,
-                      sort_scratch<T> &scratch, KeyFn key) {
+                      sort_scratch<T, Key> &scratch, KeyFn key) {
   const usize count = src.size();
   dst.resize(count);
   scratch.ordered = 0;
@@ -601,9 +607,9 @@ void sort_by_key_into(const std::span<const T> src, nx::vector<T> &dst,
 /// to the radix when that order is too far off. Element i should be the same
 /// thing from call to call for the start to help; the result is the same
 /// either way.
-template <typename T, sort_key_fn<T> KeyFn>
+template <typename T, radix_key Key, sort_key_fn<T, Key> KeyFn>
 void coherent_sort_by_key_into(const std::span<const T> src, nx::vector<T> &dst,
-                               sort_scratch<T> &scratch, KeyFn key) {
+                               sort_scratch<T, Key> &scratch, KeyFn key) {
   scratch.reused =
       src.size() >= 2 && detail::coherent_permutation(src, scratch, key);
   if (!scratch.reused) {

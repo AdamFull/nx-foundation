@@ -705,7 +705,7 @@ TEST_CASE("sort_by_key_into: dst holds exactly the sorted elements") {
   CHECK(dst.empty());
 }
 
-TEST_CASE("radix: values must copy as bytes and keys fit 32 unsigned bits") {
+TEST_CASE("radix: values must copy as bytes and keys fit the scratch's key") {
   static_assert(nx::radix_value<u32>);
   static_assert(nx::radix_value<Item>);
   static_assert(!nx::radix_value<std::vector<u32>>);
@@ -717,7 +717,46 @@ TEST_CASE("radix: values must copy as bytes and keys fit 32 unsigned bits") {
   static_assert(nx::sort_key_fn<decltype(&item_key), Item>);
   static_assert(nx::sort_key_fn<decltype(narrow), Item>);
   static_assert(!nx::sort_key_fn<decltype(wide), Item>);
+  static_assert(nx::sort_key_fn<decltype(wide), Item, u64>);
   static_assert(!nx::sort_key_fn<decltype(sign), Item>);
+  static_assert(!nx::sort_key_fn<decltype(sign), Item, u64>);
   static_assert(!nx::sort_key_fn<decltype(real), Item>);
   CHECK(true);
+}
+
+TEST_CASE("sort_by_key: a 64-bit key orders by its low half within the high") {
+  const auto key = [](const Item &i) -> u64 {
+    return (u64{i.key % 3u} << 32u) | (0xFFFF'FFFFu - i.id);
+  };
+  nx::vector<Item> frame = frame_items(5000, 7);
+  const auto exact = [&](const nx::vector<Item> &got) {
+    for (usize i = 1; i < got.size(); ++i)
+      if (key(got[i - 1]) >= key(got[i]))
+        return false;
+    return got.size() == frame.size();
+  };
+
+  nx::sort_scratch<Item, u64> scratch;
+  nx::vector<Item> out;
+  nx::sort_by_key_into(std::span<const Item>(frame.data(), frame.size()), out,
+                       scratch, key);
+  CHECK(exact(out));
+
+  nx::coherent_sort_by_key_into(
+      std::span<const Item>(frame.data(), frame.size()), out, scratch, key);
+  CHECK(scratch.reused);
+  CHECK(exact(out));
+
+  for (u32 i = 0; i < 5000; i += 97)
+    frame[i].id = (frame[i].id + 11u) % 5000u;
+  nx::coherent_sort_by_key_into(
+      std::span<const Item>(frame.data(), frame.size()), out, scratch, key);
+  CHECK(scratch.reused);
+  for (usize i = 1; i < out.size(); ++i)
+    CHECK(key(out[i - 1]) <= key(out[i]));
+
+  nx::vector<Item> in_place = frame;
+  nx::sort_by_key(in_place, scratch, key);
+  for (usize i = 1; i < in_place.size(); ++i)
+    CHECK(key(in_place[i - 1]) <= key(in_place[i]));
 }
