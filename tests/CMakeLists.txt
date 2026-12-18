@@ -184,7 +184,7 @@ target_compile_options(nx_foundation_tests PRIVATE
 set_target_properties(nx_foundation_tests PROPERTIES FOLDER "tests")
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${NX_FOUNDATION_TEST_SOURCES})
 
-nxtest_discover_tests(nx_foundation_tests LABELS foundation TIMEOUT 120)
+nxtest_discover_tests(nx_foundation_tests LABELS foundation cpu TIMEOUT 120)
 
 # The simd tests again on the other backends: plain arrays on every target,
 # AVX2 registers on x86-64 and SVE2 on AArch64, when this machine can run them
@@ -212,7 +212,7 @@ function(nx_add_simd_tests target prefix)
     $<$<CXX_COMPILER_ID:MSVC>:/wd4127;/wd4018;/wd4389;/bigobj>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wno-sign-compare> ${ARGN})
   set_target_properties(${target} PROPERTIES FOLDER "tests")
-  nxtest_discover_tests(${target} PREFIX "${prefix}" LABELS foundation TIMEOUT 120)
+  nxtest_discover_tests(${target} PREFIX "${prefix}" LABELS foundation cpu TIMEOUT 120)
 endfunction()
 
 # The math tests again on the scalar backend, and wherever the simd tests run
@@ -231,7 +231,7 @@ function(nx_add_math_tests target prefix)
     PRIVATE nx::test nx::foundation nx::foundation_options)
   target_compile_options(${target} PRIVATE ${ARGN})
   set_target_properties(${target} PROPERTIES FOLDER "tests")
-  nxtest_discover_tests(${target} PREFIX "${prefix}" LABELS foundation TIMEOUT 120)
+  nxtest_discover_tests(${target} PREFIX "${prefix}" LABELS foundation cpu TIMEOUT 120)
 endfunction()
 
 nx_add_math_tests(nx_math_scalar_tests "scalar: " -DNX_MATH_FORCE_SCALAR=1)
@@ -340,7 +340,7 @@ target_compile_options(nx_number_fallback_tests
   PRIVATE $<TARGET_PROPERTY:nx_foundation,INTERFACE_COMPILE_OPTIONS>)
 set_target_properties(nx_number_fallback_tests PROPERTIES FOLDER "tests")
 nxtest_discover_tests(nx_number_fallback_tests
-  PREFIX "fallback: " LABELS foundation TIMEOUT 120)
+  PREFIX "fallback: " LABELS foundation cpu TIMEOUT 120)
 
 add_library(nx_testlib MODULE platform/testlib/testlib.cpp)
 set_target_properties(nx_testlib PROPERTIES
