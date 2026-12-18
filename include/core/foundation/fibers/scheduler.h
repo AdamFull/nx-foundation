@@ -13,8 +13,8 @@ namespace nx::fiber {
 
 struct Fiber;
 
-enum class priority : u8 { High, Normal, Low };
-inline constexpr usize PRIORITY_COUNT = 3;
+enum class priority : u8 { Deadline, High, Normal, Low };
+inline constexpr usize PRIORITY_COUNT = 4;
 
 /// Counts outstanding work. Jobs decrement it when they finish; waiting on it
 /// suspends the waiting fiber instead of its thread. It must outlive every

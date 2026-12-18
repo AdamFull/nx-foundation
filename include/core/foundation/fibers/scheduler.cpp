@@ -743,9 +743,9 @@ Fiber *SchedulerState::next_work(Worker *worker, Work &work) noexcept {
     }
     fire_timers();
     // Strict priority, except that every 8th and 32nd pick probes a lower
-    // lane first, so sustained high-priority load cannot starve the rest.
+    // lane before High; Deadline is never passed over.
     static constexpr usize ORDERS[3][PRIORITY_COUNT] = {
-        {0, 1, 2}, {1, 0, 2}, {2, 0, 1}};
+        {0, 1, 2, 3}, {0, 2, 1, 3}, {0, 3, 1, 2}};
     const u32 pick = worker->dispatches;
     const usize *order = (pick & 31u) == 31u ? ORDERS[2]
                          : (pick & 7u) == 7u ? ORDERS[1]

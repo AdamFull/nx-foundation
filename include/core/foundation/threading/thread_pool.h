@@ -22,14 +22,16 @@ class thread_pool;
 class task_group;
 template <typename T> class completion_source;
 
-/// Scheduling urgency within a pool. Critical is intended for work on which
-/// the current frame or an audio deadline waits; Background is for progressive
-/// IO/decoding. Every 8th and 32nd pick looks at a lower lane first, so
-/// sustained higher-priority work cannot starve the rest.
+/// Scheduling urgency within a pool. Deadline is for work a frame waits on
+/// with a fixed deadline, and runs before every other lane; Critical is for
+/// work needed soon, such as visible assets; Background is for progressive
+/// IO/decoding. Every 8th and 32nd pick looks below Critical first, so
+/// sustained Critical or Normal work cannot starve the rest.
 enum class task_priority : u8 {
   Background,
   Normal,
   Critical,
+  Deadline,
   Count,
 };
 
@@ -642,7 +644,7 @@ public:
     for (usize chunk = begin; chunk < end; chunk += grain) {
       const usize cb = chunk;
       const usize ce = min(chunk + grain, end);
-      submit(group, task_priority::Critical, [bp, cb, ce, &error] {
+      submit(group, fan_out_priority(), [bp, cb, ce, &error] {
         if (error.failed())
           return;
         try {
@@ -683,7 +685,7 @@ public:
     };
     task_group group;
     for (u32 i = 1; i < count; ++i)
-      submit(group, task_priority::Critical, [&take_part, i] { take_part(i); });
+      submit(group, fan_out_priority(), [&take_part, i] { take_part(i); });
     take_part(0);
     group.wait();
     error.rethrow();
@@ -728,6 +730,7 @@ private:
   void record_started(task_priority priority) noexcept;
   void record_completed(task_priority priority, u64 execution_ns) noexcept;
   [[nodiscard]] bool is_execution_context() const noexcept;
+  [[nodiscard]] task_priority fan_out_priority() const noexcept;
 
   bool m_has_main_thread = false;
   unique_ptr<fiber::scheduler> m_scheduler;

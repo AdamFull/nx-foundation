@@ -599,7 +599,7 @@ private:
 
   [[nodiscard]] nx::task_priority aged_priority(const Entry &entry) const
       noexcept {
-    if (m_aging_interval == 0)
+    if (m_aging_interval == 0 || entry.priority >= task_priority::Critical)
       return entry.priority;
     const u64 age = m_pump_serial - entry.queued_at;
     const u64 maximum = nx::cast<u64>(

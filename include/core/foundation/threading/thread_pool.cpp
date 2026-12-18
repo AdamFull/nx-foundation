@@ -82,6 +82,8 @@ constexpr u32 PRESEEDED_NODES = 128;
 
 fiber::priority lane(const task_priority priority) noexcept {
   switch (priority) {
+  case task_priority::Deadline:
+    return fiber::priority::Deadline;
   case task_priority::Critical:
     return fiber::priority::High;
   case task_priority::Background:
@@ -151,6 +153,16 @@ bool thread_pool::is_execution_context() const noexcept {
   const auto *node = static_cast<const task_node *>(
       fiber::fiber_local(fiber::local_slot::Pool));
   return node && node->pool == this;
+}
+
+// A caller waits on its chunks, so they run no lower than the caller.
+task_priority thread_pool::fan_out_priority() const noexcept {
+  const auto *node = static_cast<const task_node *>(
+      fiber::fiber_local(fiber::local_slot::Pool));
+  return node && node->pool == this &&
+                 node->task.priority == task_priority::Deadline
+             ? task_priority::Deadline
+             : task_priority::Critical;
 }
 
 thread_pool_statistics thread_pool::statistics() const noexcept {
@@ -403,6 +415,11 @@ void thread_pool::run_node(void *arg) noexcept {
   if (t.fn) {
     try {
       switch (t.priority) {
+      case task_priority::Deadline: {
+        NX_PROFILE_ZONE_COLOR("thread_pool::deadline", 0xe03030);
+        t.fn();
+        break;
+      }
       case task_priority::Critical: {
         NX_PROFILE_ZONE_COLOR("thread_pool::critical", 0xd05050);
         t.fn();

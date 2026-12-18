@@ -804,6 +804,28 @@ TEST_CASE("thread_pool: background concurrency leaves critical capacity") {
   CHECK(critical.queued == 0);
 }
 
+TEST_CASE("thread_pool: chunks a deadline task fans out run at deadline") {
+  nx::thread_pool::config cfg;
+  cfg.thread_count = 2;
+  cfg.collect_statistics = true;
+  nx::thread_pool pool(cfg);
+  std::atomic<u32> ran{0};
+  nx::task_group group;
+  pool.submit(group, nx::task_priority::Deadline, [&] {
+    pool.parallel_for(0, 64, 1, [&](usize) { ran.fetch_add(1); });
+  });
+  group.wait();
+  pool.parallel_for(0, 64, 1, [&](usize) { ran.fetch_add(1); });
+  pool.wait_idle();
+
+  const nx::thread_pool_statistics stats = pool.statistics();
+  CHECK(ran.load() == 128);
+  CHECK(stats.lanes[nx::task_priority_index(nx::task_priority::Deadline)]
+            .submitted == 65);
+  CHECK(stats.lanes[nx::task_priority_index(nx::task_priority::Critical)]
+            .submitted == 64);
+}
+
 TEST_CASE("thread_pool: background throttling permits nested group progress") {
   nx::thread_pool::config cfg;
   cfg.thread_count = 2;

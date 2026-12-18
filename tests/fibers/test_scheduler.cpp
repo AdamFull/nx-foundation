@@ -515,6 +515,60 @@ TEST_CASE("fiber scheduler: sustained high priority work cannot starve low "
   CHECK(flood.high_runs_before_low < 100);
 }
 
+namespace {
+
+struct DeadlineFlood {
+  nx::fiber::scheduler *scheduler = nullptr;
+  nx::fiber::counter *counter = nullptr;
+  std::atomic<u32> runs{0};
+  std::atomic<u32> runs_before_lower{~0u};
+};
+
+constexpr u32 DEADLINE_RUNS = 200;
+
+void flood_deadline(void *arg) {
+  auto &flood = *static_cast<DeadlineFlood *>(arg);
+  if (flood.runs.fetch_add(1) + 1 < DEADLINE_RUNS) {
+    const nx::fiber::job next{&flood_deadline, arg};
+    flood.scheduler->run({&next, 1}, flood.counter,
+                         nx::fiber::priority::Deadline);
+  }
+}
+
+void record_after_deadline(void *arg) {
+  auto &flood = *static_cast<DeadlineFlood *>(arg);
+  u32 unset = ~0u;
+  flood.runs_before_lower.compare_exchange_strong(unset, flood.runs.load());
+}
+
+} // namespace
+
+TEST_CASE("fiber scheduler: no lower lane is picked ahead of deadline work") {
+  nx::fiber::scheduler scheduler({.worker_count = 1});
+  nx::fiber::counter counter;
+  DeadlineFlood flood;
+  flood.scheduler = &scheduler;
+  flood.counter = &counter;
+  const nx::fiber::job deadline{&flood_deadline, &flood};
+  const nx::fiber::job low{&record_after_deadline, &flood};
+  const nx::fiber::job high{&record_after_deadline, &flood};
+  std::atomic<bool> gate{false};
+  auto blocker = [&] {
+    while (!gate.load())
+      nx::detail::cpu_relax();
+  };
+  const nx::fiber::job first = job_of(blocker);
+  scheduler.run({&first, 1}, &counter);
+  nx::this_thread::sleep_for(10ms);
+  scheduler.run({&low, 1}, &counter, nx::fiber::priority::Low);
+  scheduler.run({&high, 1}, &counter, nx::fiber::priority::High);
+  scheduler.run({&deadline, 1}, &counter, nx::fiber::priority::Deadline);
+  gate.store(true);
+  scheduler.wait(counter);
+  CHECK(flood.runs.load() == DEADLINE_RUNS);
+  CHECK(flood.runs_before_lower.load() == DEADLINE_RUNS);
+}
+
 TEST_CASE("fiber scheduler: an idle pump_main returns close to its budget") {
   nx::fiber::scheduler scheduler({.worker_count = 1});
   std::vector<std::chrono::steady_clock::duration> overshoots;
