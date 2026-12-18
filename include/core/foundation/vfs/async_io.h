@@ -239,49 +239,8 @@ public:
          cancellation = std::move(request.cancellation),
          reservation = request.reservation_bytes,
          operation = std::decay_t<F>(std::forward<F>(operation))]() mutable {
-          const auto run = [&]() -> R {
-            AsyncIoContext context(*this, priority, cancellation);
-            if (reservation != 0)
-              context.reserve(reservation);
-            context.throw_if_cancelled();
-            if constexpr (std::is_void_v<R>) {
-              std::invoke(operation, context);
-              context.throw_if_cancelled();
-              return;
-            } else {
-              R value = std::invoke(operation, context);
-              context.throw_if_cancelled();
-              return value;
-            }
-          };
-          // Nothing may leave run_blocking by exception, so the outcome is
-          // settled on the blocking-service thread. The place is given back
-          // first, so a continuation may ask again at once.
-          fiber::run_blocking([&] {
-            bool held = true;
-            const auto release = [&] {
-              if (std::exchange(held, false))
-                release_request();
-            };
-            try {
-              if constexpr (std::is_void_v<R>) {
-                measure_workload(m_workload, ticket, cancellation, run);
-                release();
-                source.set_value();
-              } else {
-                R value =
-                    measure_workload(m_workload, ticket, cancellation, run);
-                release();
-                source.set_value(std::move(value));
-              }
-            } catch (const task_cancelled &) {
-              release();
-              source.set_cancelled();
-            } catch (...) {
-              release();
-              source.set_exception(std::current_exception());
-            }
-          });
+          run_admitted(source, ticket, priority, cancellation, reservation,
+                       operation);
         }};
     if (!job) {
       m_workload.reject(ticket);
@@ -340,6 +299,60 @@ private:
       return {};
   }
 
+  /// Runs @p operation for a request already admitted and settles @p source.
+  template <typename R, typename F>
+  void run_admitted(completion_source<R> &source, const workload_ticket ticket,
+                    const task_priority priority,
+                    const cancellation_token &cancellation,
+                    const u64 reservation, F &operation) {
+    const auto run = [&]() -> R {
+      AsyncIoContext context(*this, priority, cancellation);
+      if (reservation != 0)
+        context.reserve(reservation);
+      context.throw_if_cancelled();
+      if constexpr (std::is_void_v<R>) {
+        std::invoke(operation, context);
+        context.throw_if_cancelled();
+        return;
+      } else {
+        R value = std::invoke(operation, context);
+        context.throw_if_cancelled();
+        return value;
+      }
+    };
+    // Nothing may leave run_blocking by exception, so the outcome is settled
+    // on the blocking-service thread. The place is given back first, so a
+    // continuation may ask again at once.
+    fiber::run_blocking([&] {
+      bool held = true;
+      const auto release = [&] {
+        if (std::exchange(held, false))
+          release_request();
+      };
+      try {
+        if constexpr (std::is_void_v<R>) {
+          measure_workload(m_workload, ticket, cancellation, run);
+          release();
+          source.set_value();
+        } else {
+          R value = measure_workload(m_workload, ticket, cancellation, run);
+          release();
+          source.set_value(std::move(value));
+        }
+      } catch (const task_cancelled &) {
+        release();
+        source.set_cancelled();
+      } catch (...) {
+        release();
+        source.set_exception(std::current_exception());
+      }
+    });
+  }
+
+  [[nodiscard]] future<io_result<nx::blob<u8>>>
+  read_native_first(nx::string path, u64 offset, u64 size, u64 max_bytes,
+                    bool whole_read, AsyncIoRequest request);
+
   [[nodiscard]] future<io_result<void>>
   submit_change(path_view path, AsyncIoRequest request, ChangeFn change);
   void finish_change(nx::string_view path) noexcept;
@@ -354,10 +367,9 @@ private:
   void pump_fallback() noexcept;
   [[nodiscard]] bool take_fallback_locked(nx::detail::task_fn &job,
                                           task_priority &priority) noexcept;
-  [[nodiscard]] future<io_result<nx::blob<u8>>>
-  enqueue_native(nx::string path, u64 offset, u64 size, AsyncIoRequest request,
-                 bool whole_read, bool own_request,
-                 thread_pool *continuation_pool);
+  void enqueue_native(nx::string path, u64 offset, u64 size,
+                      AsyncIoRequest request, bool whole_read, bool own_request,
+                      completion_source<io_result<nx::blob<u8>>> completion);
   void pump_native() noexcept;
   void submit_native(NativeRequest *request) noexcept;
   void complete_native(NativeRequest *request, io_result<nx::blob<u8>> result,

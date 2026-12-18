@@ -299,7 +299,8 @@ cancellation and a byte budget.
 
 - Host files use the kernel backend (`AsyncIoBackend`: IOCP, io_uring,
   dispatch I/O on Apple); archive, memory and custom devices run on the
-  pool's blocking-service threads. Android builds only the blocking
+  pool's blocking-service threads. The stat that picks the mount runs on
+  those threads too, never on the caller's. Android builds only the blocking
   fallback: its seccomp policies may kill a process that probes io_uring.
 - `max_concurrent_requests` (default 1) stays below the blocking-service
   thread count, leaving one free for other blocking calls.

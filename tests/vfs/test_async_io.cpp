@@ -455,13 +455,22 @@ TEST_CASE("async vfs: a native read too big for the free bytes holds back "
 
   auto owned = nx::make_unique<held_backend>();
   held_backend &backend = *owned;
-  nx::vfs::AsyncIoService io(
-      io_workers(), {.max_concurrent_requests = 4, .byte_limit = 100},
-      std::move(owned));
+  nx::vfs::AsyncIoService io(io_workers(),
+                             {.max_concurrent_requests = 4, .byte_limit = 100},
+                             std::move(owned));
+  // The file is found on the I/O lane, so each read is queued in turn.
+  const auto queued = [&](const u64 reads) {
+    for (u32 i = 0; i < 5000 && io.statistics().native_reads < reads; ++i)
+      nx::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return io.statistics().native_reads >= reads;
+  };
   using nx::task_priority;
   auto a = io.read("/a.bin", {.priority = task_priority::Background});
+  REQUIRE(queued(1));
   auto b = io.read("/b.bin", {.priority = task_priority::Critical});
+  REQUIRE(queued(2));
   auto c = io.read("/c.bin", {.priority = task_priority::Background});
+  REQUIRE(queued(3));
   CHECK(backend.order() == "a.bin ");
 
   REQUIRE(backend.complete_oldest());
@@ -805,6 +814,78 @@ TEST_CASE("async vfs: a device that may block is not asked on the caller's "
   auto result = read.get();
   REQUIRE(result);
   CHECK(std::memcmp(result->data(), "host", 4) == 0);
+}
+
+namespace {
+
+/// A host directory that counts the stats made on the requesting thread.
+class CountingHostDevice final : public nx::vfs::Device {
+public:
+  CountingHostDevice(const nx::fs::path_view root, std::atomic<u32> &on_caller)
+      : m_host(nx::vfs::make_host_device(root)), m_on_caller(on_caller) {}
+  ~CountingHostDevice() override { nx::release(m_host); }
+
+  nx::vfs::io_result<nx::blob<u8>> read(const nx::vfs::path_view rel) override {
+    return m_host->read(rel);
+  }
+  nx::vfs::io_result<nx::vfs::stream_ptr>
+  open(const nx::vfs::path_view rel) override {
+    return m_host->open(rel);
+  }
+  nx::vfs::FileInfo stat(const nx::vfs::path_view rel) override {
+    if (t_requesting)
+      m_on_caller.fetch_add(1);
+    return m_host->stat(rel);
+  }
+  nx::vfs::io_result<void> list(const nx::vfs::path_view rel,
+                                const nx::vfs::ListFn &fn) override {
+    return m_host->list(rel, fn);
+  }
+  [[nodiscard]] bool native_read_path(const nx::vfs::path_view rel,
+                                      nx::string &out) const override {
+    return m_host->native_read_path(rel, out);
+  }
+  [[nodiscard]] const char *name() const noexcept override {
+    return "counting-host";
+  }
+
+private:
+  nx::vfs::Device *m_host;
+  std::atomic<u32> &m_on_caller;
+};
+
+} // namespace
+
+TEST_CASE("async vfs: a native read finds its file off the caller's thread") {
+  vfs_fixture::scoped_vfs guard;
+  vfs_fixture::temp_dir dir("async_native_stat");
+  REQUIRE(nx::fs::file_write(dir.file("asset.bin").view(),
+                             vfs_fixture::bytes_of("host bytes")));
+  std::atomic<u32> on_caller{0};
+  REQUIRE(nx::vfs::mount(
+              "/", nx::allocate<CountingHostDevice>(dir.view(), on_caller))
+              .valid());
+
+  nx::vfs::AsyncIoService io(io_workers());
+  t_requesting = true;
+  auto whole = io.read("/asset.bin");
+  auto range = io.read_range("/asset.bin", 5, 5);
+  auto missing = io.read("/absent.bin");
+  t_requesting = false;
+  CHECK(on_caller.load() == 0u);
+
+  REQUIRE(whole.valid());
+  auto bytes = whole.get();
+  REQUIRE(bytes);
+  CHECK(std::memcmp(bytes->data(), "host bytes", 10) == 0);
+  REQUIRE(range.valid());
+  auto part = range.get();
+  REQUIRE(part);
+  CHECK(std::memcmp(part->data(), "bytes", 5) == 0);
+  REQUIRE(missing.valid());
+  CHECK_FALSE(missing.get());
+  if (io.statistics().backend != nx::vfs::AsyncIoBackend::Blocking)
+    CHECK(io.statistics().native_reads == 2u);
 }
 
 namespace {

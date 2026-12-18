@@ -54,11 +54,13 @@ struct AsyncIoService::BudgetWaiter {
 };
 
 struct AsyncIoService::NativeRequest {
-  NativeRequest(thread_pool *pool, nx::string native_path,
-                const u64 read_offset, const u64 read_size,
-                AsyncIoRequest io_request, const bool is_own_request) noexcept
-      : completion(pool), path(std::move(native_path)), offset(read_offset),
-        size(read_size), cancellation(std::move(io_request.cancellation)),
+  NativeRequest(completion_source<io_result<nx::blob<u8>>> &&source,
+                nx::string native_path, const u64 read_offset,
+                const u64 read_size, AsyncIoRequest io_request,
+                const bool is_own_request) noexcept
+      : completion(std::move(source)), path(std::move(native_path)),
+        offset(read_offset), size(read_size),
+        cancellation(std::move(io_request.cancellation)),
         priority(io_request.priority), own_request(is_own_request) {}
 
   completion_source<io_result<nx::blob<u8>>> completion;
@@ -70,8 +72,8 @@ struct AsyncIoService::NativeRequest {
   workload_ticket ticket;
   u64 started_at_ns = 0;
   u64 charged = 0;
-  /// Not part of a request already admitted: it charges the byte budget and
-  /// holds a place among max_requests.
+  /// Not part of a context's request: it charges the byte budget and gives
+  /// back its place among max_requests when it completes.
   bool own_request = true;
 };
 
@@ -167,12 +169,14 @@ io_result<nx::blob<u8>> AsyncIoContext::read(const path_view path,
       native.info.size <= std::numeric_limits<usize>::max() &&
       (max_bytes == 0 || native.info.size <= max_bytes)) {
     reserve(native.info.size);
-    auto pending = m_service.enqueue_native(
-        std::move(native.path), 0, native.info.size,
-        {.priority = m_priority, .cancellation = m_cancellation}, true, false,
-        nullptr);
+    completion_source<io_result<nx::blob<u8>>> completion;
+    auto pending = completion.get_future();
     if (!pending.valid())
       return err(file_error{io_error::ReadFailed, 0});
+    m_service.enqueue_native(
+        std::move(native.path), 0, native.info.size,
+        {.priority = m_priority, .cancellation = m_cancellation}, true, false,
+        std::move(completion));
     return wait_native(pending);
   }
 
@@ -226,12 +230,14 @@ io_result<nx::blob<u8>> AsyncIoContext::read_range(const path_view path,
       offset <= native.info.size && size <= native.info.size - offset &&
       size <= std::numeric_limits<usize>::max()) {
     reserve(size);
-    auto pending = m_service.enqueue_native(
-        std::move(native.path), offset, size,
-        {.priority = m_priority, .cancellation = m_cancellation}, false, false,
-        nullptr);
+    completion_source<io_result<nx::blob<u8>>> completion;
+    auto pending = completion.get_future();
     if (!pending.valid())
       return err(file_error{io_error::ReadFailed, 0});
+    m_service.enqueue_native(
+        std::move(native.path), offset, size,
+        {.priority = m_priority, .cancellation = m_cancellation}, false, false,
+        std::move(completion));
     return wait_native(pending);
   }
 
@@ -278,13 +284,9 @@ AsyncIoService::~AsyncIoService() { shutdown(); }
 future<io_result<nx::blob<u8>>> AsyncIoService::read(const path_view path,
                                                      AsyncIoRequest request,
                                                      const u64 max_bytes) {
-  detail::NativeReadFile native;
-  if (m_native && detail::resolve_native_read(path, native) &&
-      native.info.size <= std::numeric_limits<usize>::max() &&
-      (max_bytes == 0 || native.info.size <= max_bytes)) {
-    return enqueue_native(std::move(native.path), 0, native.info.size,
-                          std::move(request), true, true, m_workers);
-  }
+  if (m_native)
+    return read_native_first(nx::string(path.native()), 0, 0, max_bytes, true,
+                             std::move(request));
   return async(std::move(request), [path = nx::string(path.native()),
                                     max_bytes](AsyncIoContext &context) {
     return context.read(path.view(), max_bytes);
@@ -294,14 +296,10 @@ future<io_result<nx::blob<u8>>> AsyncIoService::read(const path_view path,
 future<io_result<nx::blob<u8>>>
 AsyncIoService::read_range(const path_view path, const u64 offset,
                            const u64 size, AsyncIoRequest request) {
-  detail::NativeReadFile native;
-  if (m_native && detail::resolve_native_read(path, native) &&
-      offset <= native.info.size && size <= native.info.size - offset &&
-      size <= std::numeric_limits<usize>::max()) {
-    return enqueue_native(std::move(native.path), offset, size,
-                          std::move(request), false, true, m_workers);
-  }
   request.reservation_bytes = size;
+  if (m_native)
+    return read_native_first(nx::string(path.native()), offset, size, 0, false,
+                             std::move(request));
   return async(std::move(request), [path = nx::string(path.native()), offset,
                                     size](AsyncIoContext &context) {
     return context.read_range(path.view(), offset, size);
@@ -332,6 +330,67 @@ future<io_result<void>> AsyncIoService::remove(const path_view path,
       m_removals.fetch_add(1, std::memory_order_relaxed);
     return removed;
   });
+}
+
+// Finding the file stats it, which may block, so it is done on the I/O lane
+// rather than on the caller's thread; the read itself then needs no thread.
+future<io_result<nx::blob<u8>>> AsyncIoService::read_native_first(
+    nx::string path, const u64 offset, const u64 size, const u64 max_bytes,
+    const bool whole_read, AsyncIoRequest request) {
+  using R = io_result<nx::blob<u8>>;
+  if (m_workers == nullptr || m_stopping.load(std::memory_order_acquire))
+    return {};
+  if (!admit_request())
+    return refuse_busy<R>();
+  completion_source<R> source(m_workers);
+  future<R> result = source.get_future();
+  if (!result.valid()) {
+    release_request();
+    return {};
+  }
+  const task_priority priority = request.priority;
+  nx::detail::task_fn job{[this, source = std::move(source),
+                           path = std::move(path), offset, size, max_bytes,
+                           whole_read, request = std::move(request)]() mutable {
+    if (m_stopping.load(std::memory_order_acquire)) {
+      release_request();
+      source.set_cancelled();
+      return;
+    }
+    detail::NativeReadFile native;
+    bool resolved = false;
+    fiber::run_blocking([&] {
+      try {
+        resolved = detail::resolve_native_read(path.view(), native);
+      } catch (...) {
+        resolved = false;
+      }
+    });
+    const u64 file_size = native.info.size;
+    const bool fits = whole_read
+                          ? file_size <= std::numeric_limits<usize>::max() &&
+                                (max_bytes == 0 || file_size <= max_bytes)
+                          : offset <= file_size && size <= file_size - offset &&
+                                size <= std::numeric_limits<usize>::max();
+    if (resolved && fits) {
+      enqueue_native(std::move(native.path), whole_read ? 0 : offset,
+                     whole_read ? file_size : size, std::move(request),
+                     whole_read, true, std::move(source));
+      return;
+    }
+    auto operation = [&](AsyncIoContext &context) {
+      return whole_read ? context.read(path.view(), max_bytes)
+                        : context.read_range(path.view(), offset, size);
+    };
+    run_admitted(source, m_workload.submit(), request.priority,
+                 request.cancellation, request.reservation_bytes, operation);
+  }};
+  if (!job) {
+    release_request();
+    return {};
+  }
+  enqueue_fallback(priority, std::move(job));
+  return result;
 }
 
 future<io_result<nx::vector<DirEntry>>>
@@ -425,27 +484,32 @@ void AsyncIoService::finish_change(const nx::string_view path) noexcept {
   enqueue_fallback(next.priority, std::move(next.job));
 }
 
-future<io_result<nx::blob<u8>>>
-AsyncIoService::enqueue_native(nx::string path, const u64 offset,
-                               const u64 size, AsyncIoRequest request,
-                               const bool whole_read, const bool own_request,
-                               thread_pool *const continuation_pool) {
-  if (!m_workers || !m_native || m_stopping.load(std::memory_order_acquire))
-    return {};
-  if (own_request && !admit_request())
-    return refuse_busy<io_result<nx::blob<u8>>>();
-
-  NativeRequest *pending =
-      nx::allocate<NativeRequest>(continuation_pool, std::move(path), offset,
-                                  size, std::move(request), own_request);
-  if (pending == nullptr || !pending->completion.valid()) {
-    if (pending != nullptr)
-      nx::release(pending);
+void AsyncIoService::enqueue_native(
+    nx::string path, const u64 offset, const u64 size, AsyncIoRequest request,
+    const bool whole_read, const bool own_request,
+    completion_source<io_result<nx::blob<u8>>> completion) {
+  if (!completion.valid()) {
     if (own_request)
       release_request();
-    return {};
+    return;
   }
-  future<io_result<nx::blob<u8>>> result = pending->completion.get_future();
+  if (!m_workers || !m_native || m_stopping.load(std::memory_order_acquire)) {
+    if (own_request)
+      release_request();
+    completion.set_cancelled();
+    return;
+  }
+
+  // Not moved from unless the allocation succeeds.
+  NativeRequest *pending = nx::allocate<NativeRequest>(
+      std::move(completion), std::move(path), offset, size, std::move(request),
+      own_request);
+  if (pending == nullptr) {
+    if (own_request)
+      release_request();
+    completion.set_value(err(file_error{io_error::ReadFailed, 0}));
+    return;
+  }
   pending->ticket = m_workload.submit();
   if (whole_read)
     m_whole_reads.fetch_add(1, std::memory_order_relaxed);
@@ -471,7 +535,7 @@ AsyncIoService::enqueue_native(nx::string path, const u64 offset,
         release_request();
       pending->completion.set_exception(std::current_exception());
       nx::release(pending);
-      return result;
+      return;
     }
   }
   if (pending != nullptr) {
@@ -479,7 +543,6 @@ AsyncIoService::enqueue_native(nx::string path, const u64 offset,
   } else {
     pump_native();
   }
-  return result;
 }
 
 AsyncIoService::NativeRequest *
