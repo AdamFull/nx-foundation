@@ -240,6 +240,17 @@ TEST_CASE("ini: a cooked document holds every entry in order, and a "
   CHECK_FALSE(nx::ini::decode({foreign.data(), foreign.size()}).has_value());
 }
 
+// The deprecated blocking form keeps one test of its own.
+#if defined(NX_COMPILER_MSVC)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#elif defined(NX_COMPILER_CLANG)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(NX_COMPILER_GCC)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 TEST_CASE("ini: load prefers the cooked sibling, falls back to the source "
           "outside Shipping, and does not hide a broken cook") {
   vfs_fixture::scoped_vfs guard;
@@ -273,6 +284,13 @@ TEST_CASE("ini: load prefers the cooked sibling, falls back to the source "
   REQUIRE_FALSE(broken);
   CHECK(broken.error().kind == nx::ini::LoadErrorKind::Malformed);
 }
+#if defined(NX_COMPILER_MSVC)
+#pragma warning(pop)
+#elif defined(NX_COMPILER_CLANG)
+#pragma clang diagnostic pop
+#elif defined(NX_COMPILER_GCC)
+#pragma GCC diagnostic pop
+#endif
 
 TEST_CASE("ini: a key that would read back as a comment is refused") {
   nx::ini::Document document;

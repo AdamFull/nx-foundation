@@ -189,6 +189,17 @@ TEST_CASE(
   CHECK_FALSE(nx::asset_policy::can_fallback_to_authored_source(true));
 }
 
+// The deprecated blocking form keeps one test of its own.
+#if defined(NX_COMPILER_MSVC)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#elif defined(NX_COMPILER_CLANG)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(NX_COMPILER_GCC)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 TEST_CASE(
     "json document: file loading prefers cooked and rejects a broken cook") {
   vfs_fixture::scoped_vfs guard;
@@ -215,6 +226,13 @@ TEST_CASE(
   CHECK(loaded["from"].get_string() == "source");
   CHECK(nx::json::document_cooked_path("/config.nxdoc") == "/config.nxdoc.nxb");
 }
+#if defined(NX_COMPILER_MSVC)
+#pragma warning(pop)
+#elif defined(NX_COMPILER_CLANG)
+#pragma clang diagnostic pop
+#elif defined(NX_COMPILER_GCC)
+#pragma GCC diagnostic pop
+#endif
 
 TEST_CASE("json binary: reads back every depth the text parser accepts") {
   nx::string text;

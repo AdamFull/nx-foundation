@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/foundation/core/config.h"
 #include "core/foundation/core/result.h"
 #include "core/foundation/strings/utf8_string.h"
 
@@ -114,9 +115,9 @@ struct LoadError {
 /// The INI asset at VFS path @p source (as `/config/modio.ini`): its cooked
 /// sibling `<source>.nxb` when there is one, else, outside Shipping
 /// (asset_policy), the source text parsed. A cooked file that does not decode
-/// is not hidden by its source. Deprecated: it blocks the caller on the
-/// reads; load(io, source) in async_documents.h takes the same path as an I/O
-/// job.
+/// is not hidden by its source.
+NX_DEPRECATED_MSG("blocks the caller on its reads: use nx::ini::load(io, "
+                  "source) in async_documents.h")
 [[nodiscard]] nx::result<Document, LoadError> load(nx::string_view source);
 
 } // namespace nx::ini
