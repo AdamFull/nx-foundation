@@ -1172,13 +1172,17 @@ TEST_CASE("json reflect: an integer the field cannot hold leaves it alone") {
   using json_reflect_narrow::Narrow;
   using json_reflect_narrow::Shade;
   Narrow n;
-  nx::json::read_fields(ok(R"({ "small": 300, "tiny": -129, "shade": 256 })"),
-                        n);
+  const nx::json::read_report wide = nx::json::read_fields(
+      ok(R"({ "small": 300, "tiny": -129, "shade": 256 })"), n);
+  CHECK(wide.describe() ==
+        "small: out of range; tiny: out of range; shade: out of range");
   CHECK(n.small == 1);
   CHECK(n.tiny == 1);
   CHECK(n.shade == Shade::Light);
 
-  nx::json::read_fields(ok(R"({ "small": 255, "tiny": -128, "shade": 0 })"), n);
+  CHECK(nx::json::read_fields(
+            ok(R"({ "small": 255, "tiny": -128, "shade": 0 })"), n)
+            .ok());
   CHECK(n.small == 255);
   CHECK(n.tiny == -128);
   CHECK(n.shade == Shade::Dark);
@@ -1208,15 +1212,18 @@ struct Placed {
 TEST_CASE("json reflect: an infinite or f32-overflowing real leaves the field "
           "alone") {
   json_reflect_reals::Placed p;
-  nx::json::read_fields(
+  const nx::json::read_report wide = nx::json::read_fields(
       ok(R"({ "single": 1e39, "twice": 1e400, "at": [1e39, -1e400, 5] })"), p);
+  CHECK(wide.describe() == "at/0: out of range; at/1: out of range; single: "
+                           "out of range; twice: out of range");
   CHECK(p.single == 0.7f);
   CHECK(p.twice == 0.1);
   CHECK(p.at.x == 1.f);
   CHECK(p.at.y == 2.f);
   CHECK(p.at.z == 5.f);
 
-  nx::json::read_fields(ok(R"({ "single": -3.4e38, "twice": 1e300 })"), p);
+  CHECK(nx::json::read_fields(ok(R"({ "single": -3.4e38, "twice": 1e300 })"), p)
+            .ok());
   CHECK(p.single == -3.4e38f);
   CHECK(p.twice == 1e300);
 }
@@ -1232,7 +1239,85 @@ TEST_CASE("json reflect: an f32 field writes as its shortest decimal") {
       json_reflect_reals::Reals{}, nx::json::write_mode::every_field);
   CHECK(js::write(written) == R"({"single":0.7,"twice":0.1})");
   json_reflect_reals::Reals back{.single = 0.f, .twice = 0.0};
-  nx::json::read_fields(written, back);
+  CHECK(nx::json::read_fields(written, back).ok());
   CHECK(back.single == 0.7f);
   CHECK(back.twice == 0.1);
+}
+
+namespace json_reflect_report {
+
+struct Leaf {
+  i32 count = 0;
+  json_reflect_narrow::Shade shade = json_reflect_narrow::Shade::Light;
+};
+
+struct Tree {
+  nx::vector<Leaf> leaves;
+  Leaf one{};
+  bool on = false;
+  nx::string name;
+  json_reflect_reals::Spot at{};
+};
+
+} // namespace json_reflect_report
+
+TEST_CASE("json reflect: a read names each value it could not take, by path") {
+  json_reflect_report::Tree t;
+  t.name = "kept";
+  const nx::json::read_report report = nx::json::read_fields(
+      ok(R"({ "leaves": [{ "count": 2 }, { "count": 1.5, "shade": "grey" }],
+              "one": { "count": "3", "colour": 1 }, "on": 1, "name": 4,
+              "at": [1, 2, 3, 4], "typo": true })"),
+      t);
+  CHECK_FALSE(report.ok());
+  CHECK(report.describe() ==
+        "leaves/1/count: out of range; leaves/1/shade: unknown name; "
+        "one/count: wrong type; one/colour: unknown key; on: wrong type; "
+        "name: wrong type; at: too long; typo: unknown key");
+  REQUIRE(t.leaves.size() == 2u);
+  CHECK(t.leaves[0].count == 2);
+  CHECK(t.leaves[1].count == 0);
+  CHECK(t.name == "kept");
+  CHECK(t.at.x == 1.f);
+  CHECK(t.at.z == 3.f);
+}
+
+TEST_CASE("json reflect: null and an absent key leave a field alone without a "
+          "problem") {
+  json_reflect_report::Tree t;
+  t.on = true;
+  CHECK(nx::json::read_fields(ok(R"({ "on": null })"), t).ok());
+  CHECK(t.on);
+  CHECK(nx::json::read_fields(ok("null"), t).ok());
+  CHECK(nx::json::read_fields(ok("[]"), t).describe() == "wrong type");
+}
+
+TEST_CASE("json reflect: allow forgets the problems under the top-level keys a "
+          "caller reads itself") {
+  json_reflect_report::Tree t;
+  nx::json::read_report report = nx::json::read_fields(
+      ok(R"({ "tint": 1, "one": { "tint": 2, "count": "x" }, "on": "yes",
+              "name": [] })"),
+      t);
+  report.allow({"tint", "one"});
+  CHECK(report.describe() == "on: wrong type; name: wrong type");
+}
+
+TEST_CASE("json reflect: a report keeps at most MAX_PROBLEMS and counts the "
+          "rest") {
+  nx::string text = "{";
+  for (usize i = 0; i < nx::json::read_report::MAX_PROBLEMS + 5; ++i)
+    text += nx::format("{}\"k{}\": 0", i == 0 ? "" : ", ", i);
+  text += "}";
+  json_reflect_report::Tree t;
+  const nx::json::read_report report = nx::json::read_fields(ok(text), t);
+  CHECK(report.problems().size() == nx::json::read_report::MAX_PROBLEMS);
+  CHECK(report.dropped() == 5u);
+  CHECK_FALSE(report.ok());
+
+  nx::json::read_report merged = nx::json::read_fields(ok(R"({ "on": 2 })"), t);
+  merged.merge(report);
+  CHECK(merged.problems().size() == nx::json::read_report::MAX_PROBLEMS);
+  CHECK(merged.problems().front().path == "on");
+  CHECK(merged.dropped() == 6u);
 }

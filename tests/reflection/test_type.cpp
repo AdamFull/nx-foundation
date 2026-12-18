@@ -261,7 +261,7 @@ TEST_CASE("type: a type holding a sequence of itself describes itself") {
   Node tree{1, {Node{2, {}}, Node{3, {Node{4, {}}}}}};
   const nx::json::value doc = nx::json::write_value(node, &tree);
   Node back{};
-  nx::json::read_value(node, doc, &back);
+  CHECK(nx::json::read_value(node, doc, &back).ok());
   REQUIRE(back.kids.size() == 2u);
   CHECK(back.value == 1);
   CHECK(back.kids[1].value == 3);

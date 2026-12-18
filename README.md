@@ -465,9 +465,12 @@ any other line is `Invalid`, so an HTTP request sent to a loopback service
 - `layout_digest` folds type names, sizes, field names, offsets and nested
   types into a native-layout `u64`; `describe_layout` prints it.
 - `reflect_json.h`: `write_fields`/`read_fields` (`elide_defaults` or
-  `every_field`), `write_value`/`read_value` (input that is omitted, of the
-  wrong type, out of range or not finite leaves the field as it was), and
-  `schema_of(type)`, a form description for tools.
+  `every_field`), `write_value`/`read_value`, and `schema_of(type)`, a form
+  description for tools. A read leaves a field it cannot take as it was and
+  returns a `read_report` naming each by path: an unknown key or enum name,
+  the wrong type, out of range or not finite, or more items than it holds.
+  Null or an absent key is no problem. `allow` forgets those under keys the
+  caller reads itself; at most `MAX_PROBLEMS` are kept and the rest counted.
 - `reflect_binary.h`: `write_binary`/`read_binary` and
   `binary_schema_digest`, independent of native offsets and container sizes,
   so a host cooker and a target runtime agree.

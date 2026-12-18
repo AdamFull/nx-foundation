@@ -3,6 +3,7 @@
 #include "core/foundation/serialization/json_util.h"
 #include "core/foundation/strings/utf8_string.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -158,44 +159,151 @@ value write_value(const type_info &t, const void *p, const write_mode mode) {
   return value();
 }
 
-void read_value(const type_info &t, const value &v, void *p) {
+namespace {
+
+/// Where a value sits, as a chain up the reader's stack; spelled out only
+/// when there is a problem to name.
+struct where {
+  const where *parent = nullptr;
+  string_view key;
+  usize index = 0;
+};
+
+void append_path(string &out, const where *w) {
+  if (w == nullptr)
+    return;
+  append_path(out, w->parent);
+  if (w->parent != nullptr)
+    out.push_back('/');
+  if (!w->key.empty())
+    out.append(w->key.data(), w->key.size());
+  else
+    out += nx::format("{}", w->index);
+}
+
+void note(read_report &report, const read_issue issue, const where *w) {
+  string path;
+  append_path(path, w);
+  report.add(issue, std::move(path));
+}
+
+void read_at(const type_info &t, const value &v, void *p, const where *w,
+             read_report &report);
+
+/// get_i64/get_u64 give their fallback for a fraction or a value past 64
+/// bits, so two fallbacks that disagree mean @p v is not one.
+[[nodiscard]] bool whole_number(const value &v, const bool is_signed,
+                                u64 &out) noexcept {
+  if (is_signed) {
+    const i64 got = v.get_i64(0);
+    out = static_cast<u64>(got);
+    return got == v.get_i64(1);
+  }
+  out = v.get_u64(0);
+  return out == v.get_u64(1);
+}
+
+[[nodiscard]] bool reads_key(const type_info &type, const string_view key) {
+  return std::any_of(
+      type.fields.begin(), type.fields.end(), [key](const field_info &f) {
+        return f.serialised() && f.type->kind != type_kind::opaque &&
+               f.key() == key;
+      });
+}
+
+void read_object(const type_info &type, const value &in, void *object,
+                 const where *w, read_report &report) {
+  if (in.is_null())
+    return;
+  if (!in.is_object()) {
+    note(report, read_issue::wrong_type, w);
+    return;
+  }
+  for (const field_info &f : type.fields) {
+    if (!f.serialised() || f.type->kind == type_kind::opaque)
+      continue;
+    const value *const field = in.find(f.key());
+    if (field == nullptr)
+      continue;
+    const where at_field{w, f.key()};
+    read_at(*f.type, *field, at(object, f.offset), &at_field, report);
+  }
+  for (const member &m : in.as_object())
+    if (!reads_key(type, m.key.view())) {
+      const where at_key{w, m.key.view()};
+      note(report, read_issue::unknown_key, &at_key);
+    }
+}
+
+void read_at(const type_info &t, const value &v, void *p, const where *w,
+             read_report &report) {
+  if (v.is_null())
+    return;
   switch (t.kind) {
   case type_kind::boolean:
-    *static_cast<bool *>(p) = v.get_bool(*static_cast<const bool *>(p));
+    if (v.is_bool())
+      *static_cast<bool *>(p) = v.get_bool();
+    else
+      note(report, read_issue::wrong_type, w);
     break;
-  case type_kind::integer: {
-    const auto got = static_cast<u64>(v.get_i64(load_signed(p, t.size)));
-    if (reflect::integer_fits(got, t.size, true))
-      store_integer(p, t.size, got);
-    break;
-  }
+  case type_kind::integer:
   case type_kind::unsigned_integer: {
-    const u64 got = v.get_u64(load_unsigned(p, t.size));
-    if (reflect::integer_fits(got, t.size, false))
+    if (!v.is_number()) {
+      note(report, read_issue::wrong_type, w);
+      break;
+    }
+    const bool is_signed = t.kind == type_kind::integer;
+    u64 got = 0;
+    if (whole_number(v, is_signed, got) &&
+        reflect::integer_fits(got, t.size, is_signed))
       store_integer(p, t.size, got);
+    else
+      note(report, read_issue::out_of_range, w);
     break;
   }
   case type_kind::floating: {
-    const f64 got = v.get_double(load_real(p, t.size));
+    if (!v.is_number()) {
+      note(report, read_issue::wrong_type, w);
+      break;
+    }
+    const f64 got = v.get_double();
     if (fits_real(got, t.size))
       store_real(p, t.size, got);
+    else
+      note(report, read_issue::out_of_range, w);
     break;
   }
   case type_kind::string:
     if (v.is_string())
       *static_cast<string *>(p) = string(v.get_string({}));
+    else
+      note(report, read_issue::wrong_type, w);
     break;
   case type_kind::id:
     if (v.is_string())
       *static_cast<id_string *>(p) = id_string(v.get_string({}));
+    else
+      note(report, read_issue::wrong_type, w);
     break;
   case type_kind::floats: {
-    auto *out = static_cast<f32 *>(p);
-    for (u32 i = 0; i < t.components(); ++i) {
-      const f64 got = at_or(v, i, cast<f64>(out[i]));
-      if (fits_real(got, sizeof(f32)))
-        out[i] = static_cast<f32>(got);
+    if (!v.is_array()) {
+      note(report, read_issue::wrong_type, w);
+      break;
     }
+    // A shorter array leaves the components it does not reach as they were.
+    auto *out = static_cast<f32 *>(p);
+    const usize n = nx::min<usize>(v.size(), t.components());
+    for (usize i = 0; i < n; ++i) {
+      const where at_index{w, {}, i};
+      if (!v[i].is_number())
+        note(report, read_issue::wrong_type, &at_index);
+      else if (const f64 got = v[i].get_double(); fits_real(got, sizeof(f32)))
+        out[i] = static_cast<f32>(got);
+      else
+        note(report, read_issue::out_of_range, &at_index);
+    }
+    if (v.size() > t.components())
+      note(report, read_issue::too_long, w);
     break;
   }
   case type_kind::enumeration:
@@ -203,32 +311,103 @@ void read_value(const type_info &t, const value &v, void *p) {
       i64 out = 0;
       if (t.enumeration->value(v.get_string({}), out))
         store_integer(p, t.size, static_cast<u64>(out));
+      else
+        note(report, read_issue::unknown_name, w);
     } else if (v.is_number()) {
       const bool is_signed = t.enumeration->is_signed;
-      const u64 current = static_cast<u64>(load_enum(t, p));
-      const u64 got =
-          is_signed ? static_cast<u64>(v.get_i64(static_cast<i64>(current)))
-                    : v.get_u64(current);
-      if (reflect::integer_fits(got, t.size, is_signed))
+      u64 got = 0;
+      if (whole_number(v, is_signed, got) &&
+          reflect::integer_fits(got, t.size, is_signed))
         store_integer(p, t.size, got);
+      else
+        note(report, read_issue::out_of_range, w);
+    } else {
+      note(report, read_issue::wrong_type, w);
     }
     break;
   case type_kind::aggregate:
-    read_fields(t, v, p);
+    read_object(t, v, p, w, report);
     break;
   case type_kind::sequence: {
-    if (!v.is_array())
+    if (!v.is_array()) {
+      note(report, read_issue::wrong_type, w);
       break;
+    }
     const auto &seq = *t.sequence;
     seq.resize(p, v.size());
     const usize n = nx::min(v.size(), seq.size(p));
-    for (usize i = 0; i < n; ++i)
-      read_value(*seq.element, v[i], seq.at(p, i));
+    for (usize i = 0; i < n; ++i) {
+      const where at_index{w, {}, i};
+      read_at(*seq.element, v[i], seq.at(p, i), &at_index, report);
+    }
+    if (n < v.size())
+      note(report, read_issue::too_long, w);
     break;
   }
   case type_kind::opaque:
     break;
   }
+}
+
+} // namespace
+
+string_view to_string(const read_issue issue) noexcept {
+  switch (issue) {
+  case read_issue::unknown_key:
+    return "unknown key";
+  case read_issue::wrong_type:
+    return "wrong type";
+  case read_issue::out_of_range:
+    return "out of range";
+  case read_issue::unknown_name:
+    return "unknown name";
+  case read_issue::too_long:
+    return "too long";
+  }
+  return "unknown";
+}
+
+void read_report::add(const read_issue issue, string path) {
+  if (m_problems.size() == MAX_PROBLEMS) {
+    ++m_dropped;
+    return;
+  }
+  m_problems.push_back({issue, std::move(path)});
+}
+
+void read_report::merge(const read_report &other) {
+  for (const read_problem &p : other.m_problems)
+    add(p.issue, p.path);
+  m_dropped += other.m_dropped;
+}
+
+read_report &read_report::allow(const std::span<const string_view> keys) {
+  std::erase_if(m_problems, [keys](const read_problem &p) {
+    const string_view path = p.path.view();
+    const string_view top = path.substr(0, path.find('/'));
+    return std::find(keys.begin(), keys.end(), top) != keys.end();
+  });
+  return *this;
+}
+
+string read_report::describe() const {
+  string out;
+  for (const read_problem &p : m_problems) {
+    if (!out.empty())
+      out += "; ";
+    out += p.path.empty()
+               ? nx::format("{}", to_string(p.issue))
+               : nx::format("{}: {}", p.path.view(), to_string(p.issue));
+  }
+  if (m_dropped != 0)
+    out += nx::format("; {} more", m_dropped);
+  return out;
+}
+
+read_report read_value(const type_info &t, const value &v, void *p) {
+  read_report report;
+  read_at(t, v, p, nullptr, report);
+  return report;
 }
 
 value write_fields(const type_info &type, const void *object,
@@ -246,12 +425,10 @@ value write_fields(const type_info &type, const void *object,
   return out;
 }
 
-void read_fields(const type_info &type, const value &in, void *object) {
-  for (const field_info &f : type.fields) {
-    if (!f.serialised() || f.type->kind == type_kind::opaque)
-      continue;
-    read_value(*f.type, in[f.key()], at(object, f.offset));
-  }
+read_report read_fields(const type_info &type, const value &in, void *object) {
+  read_report report;
+  read_object(type, in, object, nullptr, report);
+  return report;
 }
 
 namespace {
