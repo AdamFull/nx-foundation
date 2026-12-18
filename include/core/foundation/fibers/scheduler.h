@@ -52,9 +52,10 @@ private:
 /// blocks.
 void wait(fiber::counter &counter, u32 target = 0) noexcept;
 
-/// Which of the running fiber's pointers: User is the caller's own, and Pool
-/// belongs to nx::thread_pool, so a task's own value cannot displace it.
-enum class local_slot : u8 { User, Pool, Count };
+/// Which of the running fiber's pointers: User is the caller's own, Pool
+/// belongs to nx::thread_pool, so a task's own value cannot displace it, and
+/// Access to an nx::ecs access hook's checker.
+enum class local_slot : u8 { User, Pool, Access, Count };
 
 /// A pointer that belongs to the running fiber and follows it across threads,
 /// for what a thread_local cannot hold. Cleared when a fiber starts a job; on

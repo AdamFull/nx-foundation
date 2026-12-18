@@ -92,6 +92,27 @@ template <typename T>
 
 }
 
+/// What a registry call does: reads or writes a component, or changes which
+/// entities, components or parent links there are.
+enum class access_kind : u8 { read, write, structure };
+
+inline constexpr detail::component_id no_component = ~detail::component_id{0};
+
+/// Told, in NX_DEBUG builds, what each registry call touches, for a checker
+/// that knows what the running code may touch. A structural change of no one
+/// component passes no_component.
+using access_hook = void (*)(const void *registry, detail::component_id id,
+                             access_kind kind) noexcept;
+
+namespace detail {
+inline std::atomic<access_hook> g_access_hook{nullptr};
+}
+
+/// One for the process; null removes it.
+inline void set_access_hook(const access_hook hook) noexcept {
+  detail::g_access_hook.store(hook, std::memory_order_release);
+}
+
 struct component_desc {
   /// Human-readable type name for debugging and statistics (not owned).
   string_view name = {};
@@ -345,6 +366,7 @@ public:
       : m_storages(storages), m_excludes(exclude_alloc(alloc)) {}
 
   template <typename... U> basic_view &exclude(Reg &reg) {
+    (reg.template note<const U>(), ...);
     (m_excludes.push_back(reg.template raw_storage<U>()), ...);
     return *this;
   }
@@ -605,6 +627,7 @@ public:
   }
 
   [[nodiscard]] Entity create() {
+    note(no_component, access_kind::structure);
     repr idx;
     if (!m_free.empty()) {
       idx = m_free.back();
@@ -633,6 +656,7 @@ public:
                destroy_policy policy = destroy_policy::detach_children) {
     if (!alive(e))
       return;
+    note(no_component, access_kind::structure);
     resolve_children_on_destroy(e, policy);
     detach_from_parent(e);
     remove_all_components(e);
@@ -653,6 +677,7 @@ public:
   }
 
   void clear() {
+    note(no_component, access_kind::structure);
     for (base_storage *s : m_storages)
       if (s)
         s->clear(*this);
@@ -702,6 +727,7 @@ public:
   register_component(const component_desc &desc = {}) {
     using T = std::remove_cv_t<C>;
     const detail::component_id id = detail::component_id_of<T>();
+    note(id, access_kind::structure);
     ensure_tables(id);
     if (m_storages[id] != nullptr) {
       NX_ASSERT(false && "registry: component type registered more than once");
@@ -760,6 +786,12 @@ public:
     return nullptr;
   }
 
+  [[nodiscard]] const component_metadata *
+  component_metadata_by_id(const detail::component_id id) const noexcept {
+    return id < m_storages.size() && m_storages[id] != nullptr ? &m_metadata[id]
+                                                               : nullptr;
+  }
+
   [[nodiscard]] usize registered_component_count() const noexcept {
     return m_registered_count;
   }
@@ -776,6 +808,7 @@ public:
 
   template <typename C, typename... Args> C &emplace(Entity e, Args &&...args) {
     using T = std::remove_cv_t<C>;
+    note(detail::component_id_of<T>(), access_kind::structure);
     if (!alive(e))
       throw std::invalid_argument("registry::emplace: entity not alive");
     auto &store = assure<T>();
@@ -798,6 +831,7 @@ public:
   template <typename C, typename... Args>
   C &emplace_or_replace(Entity e, Args &&...args) {
     using T = std::remove_cv_t<C>;
+    note(detail::component_id_of<T>(), access_kind::structure);
     if (!alive(e))
       throw std::invalid_argument(
           "registry::emplace_or_replace: entity not alive");
@@ -831,6 +865,7 @@ public:
 
   template <typename C, typename... Args> C &replace(Entity e, Args &&...args) {
     using T = std::remove_cv_t<C>;
+    note<T>();
     auto &store = assure<T>();
     T *p = store.try_get(e);
     NX_ASSERT(p && "registry::replace: entity does not have component");
@@ -843,6 +878,7 @@ public:
 
   template <typename C, typename Fn> C &patch(Entity e, Fn &&fn) {
     using T = std::remove_cv_t<C>;
+    note<T>();
     auto &store = assure<T>();
     T *p = store.try_get(e);
     NX_ASSERT(p && "registry::patch: entity does not have component");
@@ -855,6 +891,7 @@ public:
 
   template <typename... C> [[nodiscard]] decltype(auto) get(Entity e) {
     static_assert(sizeof...(C) >= 1, "registry::get requires a type");
+    (note<C>(), ...);
     if constexpr (sizeof...(C) == 1)
       return (get_single<std::remove_cv_t<C>...>(e));
     else
@@ -862,6 +899,7 @@ public:
   }
   template <typename... C> [[nodiscard]] decltype(auto) get(Entity e) const {
     static_assert(sizeof...(C) >= 1, "registry::get requires a type");
+    (note<const C>(), ...);
     if constexpr (sizeof...(C) == 1)
       return (get_single<std::remove_cv_t<C>...>(e));
     else
@@ -870,17 +908,20 @@ public:
 
   template <typename C> [[nodiscard]] auto *try_get(Entity e) noexcept {
     using T = std::remove_cv_t<C>;
+    note<C>();
     auto *store = raw_storage<T>();
     return store ? store->try_get(e) : static_cast<T *>(nullptr);
   }
   template <typename C>
   [[nodiscard]] const auto *try_get(Entity e) const noexcept {
     using T = std::remove_cv_t<C>;
+    note<const C>();
     const auto *store = raw_storage<T>();
     return store ? store->try_get(e) : static_cast<const T *>(nullptr);
   }
 
   template <typename C> [[nodiscard]] bool has(Entity e) const noexcept {
+    note<const C>();
     const auto *store = raw_storage<std::remove_cv_t<C>>();
     return store && store->contains(e);
   }
@@ -893,6 +934,7 @@ public:
 
   template <typename C> bool remove(Entity e) {
     using T = std::remove_cv_t<C>;
+    note(detail::component_id_of<T>(), access_kind::structure);
     auto *store = raw_storage<T>();
     if (!store)
       return false;
@@ -909,6 +951,7 @@ public:
 
   template <typename C> void clear() {
     using T = std::remove_cv_t<C>;
+    note(detail::component_id_of<T>(), access_kind::structure);
     auto *store = raw_storage<T>();
     if (!store)
       return;
@@ -916,11 +959,13 @@ public:
   }
 
   template <typename C> [[nodiscard]] size_type count() const noexcept {
+    note<const C>();
     const auto *store = raw_storage<std::remove_cv_t<C>>();
     return store != nullptr ? store->size() : 0;
   }
 
   template <typename C, typename Fn> void each_run(Fn &&fn) {
+    note<C>();
     auto *store = raw_storage<std::remove_cv_t<C>>();
     if (store == nullptr)
       return;
@@ -930,6 +975,7 @@ public:
   }
 
   template <typename C, typename Fn> void each_run(Fn &&fn) const {
+    note<const C>();
     const auto *store = raw_storage<std::remove_cv_t<C>>();
     if (store == nullptr)
       return;
@@ -939,24 +985,32 @@ public:
   }
 
   template <typename C, typename Fn> void on_construct(Fn &&fn) {
+    note(detail::component_id_of<std::remove_cv_t<C>>(),
+         access_kind::structure);
     assure<std::remove_cv_t<C>>().m_on_construct.callbacks.emplace_back(
         std::forward<Fn>(fn));
   }
   template <typename C, typename Fn> void on_destroy(Fn &&fn) {
+    note(detail::component_id_of<std::remove_cv_t<C>>(),
+         access_kind::structure);
     assure<std::remove_cv_t<C>>().m_on_destroy.callbacks.emplace_back(
         std::forward<Fn>(fn));
   }
   template <typename C, typename Fn> void on_update(Fn &&fn) {
+    note(detail::component_id_of<std::remove_cv_t<C>>(),
+         access_kind::structure);
     assure<std::remove_cv_t<C>>().m_on_update.callbacks.emplace_back(
         std::forward<Fn>(fn));
   }
 
   template <typename... C> [[nodiscard]] auto view() {
+    (note<C>(), ...);
     (assert_registered<std::remove_cv_t<C>>(), ...);
     return basic_view<basic_registry, std::remove_cv_t<C>...>(
         std::make_tuple(raw_storage<std::remove_cv_t<C>>()...), m_alloc);
   }
   template <typename... C> [[nodiscard]] auto view() const {
+    (note<const C>(), ...);
     (assert_registered<std::remove_cv_t<C>>(), ...);
     return basic_view<const basic_registry, std::remove_cv_t<C>...>(
         std::make_tuple(raw_storage<std::remove_cv_t<C>>()...), m_alloc);
@@ -964,12 +1018,14 @@ public:
 
   /// A write, like each call on what it returns: they build shared caches.
   template <typename... C> [[nodiscard]] auto query() {
+    (note<std::remove_cv_t<C>>(), ...);
     (assert_registered<std::remove_cv_t<C>>(), ...);
     qcache &c = assure_query<std::remove_cv_t<C>...>();
     return cached_query<basic_registry, std::remove_cv_t<C>...>(this, &c);
   }
 
   bool set_parent(Entity child, Entity parent) {
+    note(no_component, access_kind::structure);
     if (!alive(child) || !alive(parent))
       return false;
     if (child == parent)
@@ -999,6 +1055,7 @@ public:
   }
 
   void remove_parent(Entity child) {
+    note(no_component, access_kind::structure);
     if (!m_hierarchy.contains(child))
       return;
     detach_from_parent(child);
@@ -1179,6 +1236,20 @@ private:
       return nullptr;
     return static_cast<const detail::component_storage<T, Entity, Alloc> *>(
         m_storages[id]);
+  }
+
+  void note([[maybe_unused]] const detail::component_id id,
+            [[maybe_unused]] const access_kind kind) const noexcept {
+#if NX_DEBUG
+    if (const access_hook hook =
+            detail::g_access_hook.load(std::memory_order_acquire))
+      hook(this, id, kind);
+#endif
+  }
+
+  template <typename C> void note() const noexcept {
+    note(detail::component_id_of<std::remove_cv_t<C>>(),
+         std::is_const_v<C> ? access_kind::read : access_kind::write);
   }
 
   template <typename T> void assert_registered() const noexcept {
