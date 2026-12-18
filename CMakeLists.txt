@@ -203,6 +203,7 @@ set(NX_FOUNDATION_HEADERS
   vfs/async_io.h
   vfs/native_async_io.h
   vfs/asset_pipeline.h
+  vfs/cooked_source.h
   vfs/pack_manifest.h
 
   diagnostics/crash.h
@@ -234,6 +235,7 @@ set(NX_FOUNDATION_SOURCES
   platform/socket.cpp
   vfs/vfs.cpp
   vfs/async_io.cpp
+  vfs/cooked_source.cpp
   vfs/pack_manifest.cpp
   vfs/host_device.cpp
   vfs/memory_device.cpp

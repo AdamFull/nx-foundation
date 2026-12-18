@@ -161,6 +161,7 @@ set(NX_FOUNDATION_TEST_SOURCES
   vfs/test_vfs.cpp
   vfs/test_async_io.cpp
   vfs/test_asset_pipeline.cpp
+  vfs/test_cooked_source.cpp
   vfs/test_vfs_zip.cpp
   vfs/test_pack_manifest.cpp
 

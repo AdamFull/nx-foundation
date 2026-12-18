@@ -335,6 +335,16 @@ alone.
 - `set_limits` (concurrent stages), `set_memory_limits` (bytes between
   stages; an oversized asset enters an empty stage), `set_priority_aging`.
 
+### Cooked or authored sources
+
+`vfs/cooked_source.h` is the first read of a loader whose cooked bundle sits
+at `<source>.nxb`. `SourceReader` reads a whole file up to a bound, through
+the VFS (`VfsSourceReader`) or inside an async I/O request
+(`ContextSourceReader`), so a gather step is written once for both.
+`read_cooked_or_authored` reads the cooked file or, only when it is absent and
+asset policy allows, the authored one; a path that names the bundle itself
+never falls back. `describe` words its typed error for a log.
+
 ## Serialization
 
 ### JSON
