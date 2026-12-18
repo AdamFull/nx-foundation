@@ -196,6 +196,37 @@ TEST_CASE("ecs: clear removes every entity but keeps registrations") {
   CHECK(seen == 1);
 }
 
+TEST_CASE("ecs: the structure version moves with shape, not with values") {
+  fixture f;
+  u64 seen = f.reg.structure_version();
+  const auto moved = [&] {
+    const u64 now = f.reg.structure_version();
+    const bool changed = now != seen;
+    seen = now;
+    return changed;
+  };
+  const entity_t a = f.reg.create();
+  CHECK(moved());
+  const entity_t b = f.reg.create();
+  CHECK(moved());
+  f.reg.emplace<Position>(a, Position{1, 2});
+  CHECK(moved());
+  f.reg.get<Position>(a).x = 7;
+  f.reg.emplace_or_replace<Position>(a, Position{3, 4});
+  f.reg.patch<Position>(a, [](Position &p) { p.y = 9; });
+  CHECK_FALSE(moved());
+  REQUIRE(f.reg.set_parent(b, a));
+  CHECK(moved());
+  f.reg.remove_parent(b);
+  CHECK(moved());
+  f.reg.remove<Position>(a);
+  CHECK(moved());
+  f.reg.destroy(b);
+  CHECK(moved());
+  f.reg.clear();
+  CHECK(moved());
+}
+
 TEST_CASE("ecs: reserve does not disturb existing entities") {
   reg_t reg;
   const entity_t a = reg.create();

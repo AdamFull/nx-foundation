@@ -617,6 +617,7 @@ public:
     }
     m_slots[idx].live = true;
     ++m_alive_count;
+    ++m_structure_version;
     return Entity::from_parts(idx, m_slots[idx].version);
   }
 
@@ -648,6 +649,7 @@ public:
       m_free.push_back(idx);
     }
     --m_alive_count;
+    ++m_structure_version;
   }
 
   void clear() {
@@ -669,6 +671,7 @@ public:
       }
     }
     m_alive_count = 0;
+    ++m_structure_version;
     for (qcache *q : m_query_caches)
       if (q)
         q->valid = false;
@@ -991,6 +994,7 @@ public:
     ++pn.child_count;
     ++m_relation_count;
     ++m_hierarchy_version;
+    ++m_structure_version;
     return true;
   }
 
@@ -1111,6 +1115,12 @@ public:
     return id < m_generations.size() ? m_generations[id] : 0;
   }
 
+  /// Changes when an entity is made or destroyed, a component is added or
+  /// removed, or a parent link changes; never for a value written in place.
+  [[nodiscard]] u64 structure_version() const noexcept {
+    return m_structure_version;
+  }
+
   void rebuild_query(qcache &c) {
     c.entities.clear();
     base_storage *lead = nullptr;
@@ -1225,6 +1235,7 @@ private:
   void bump_generation(detail::component_id id) noexcept {
     if (id < m_generations.size())
       ++m_generations[id];
+    ++m_structure_version;
   }
 
   void remove_all_components(Entity e) {
@@ -1272,6 +1283,7 @@ private:
       --pn.child_count;
     --m_relation_count;
     ++m_hierarchy_version;
+    ++m_structure_version;
     maybe_erase_node(p);
   }
 
@@ -1389,6 +1401,7 @@ private:
     m_relation_count = o.m_relation_count;
     m_registered_count = o.m_registered_count;
     m_hierarchy_version = o.m_hierarchy_version;
+    m_structure_version = o.m_structure_version;
     o.m_storages.clear();
     o.m_query_caches.clear();
     o.m_alive_count = 0;
@@ -1412,6 +1425,7 @@ private:
   usize m_relation_count = 0;
   usize m_registered_count = 0;
   u64 m_hierarchy_version = 0;
+  u64 m_structure_version = 0;
 };
 
 using registry = basic_registry<handle32, Allocator<std::byte>>;
