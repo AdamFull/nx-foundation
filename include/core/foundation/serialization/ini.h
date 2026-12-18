@@ -9,6 +9,9 @@
 
 namespace nx::ini {
 
+/// The container version encode writes and its reader accepts.
+inline constexpr u16 COOKED_VERSION = 1;
+
 enum class ParseErrorKind : u8 {
   InvalidSection,
   MissingAssignment,

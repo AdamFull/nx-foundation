@@ -11,7 +11,6 @@ namespace {
 
 constexpr u32 FORMAT = nx::nva::fourcc('N', 'X', 'J', 'D');
 constexpr u32 CHUNK_DATA = nx::nva::fourcc('D', 'A', 'T', 'A');
-constexpr u16 VERSION = 1;
 
 [[nodiscard]] bool authoring_member(const nx::string_view key) noexcept {
   return (!key.empty() && key.front() == '_') || key == "$comment";
@@ -64,14 +63,14 @@ nx::vector<u8> encode_document(const value &root) {
   nx::nva::Writer data;
   write_binary(root, data);
 
-  nx::nva::ChunkWriter container(FORMAT, VERSION);
+  nx::nva::ChunkWriter container(FORMAT, DOCUMENT_VERSION);
   container.add(CHUNK_DATA, data.span());
   return container.finish();
 }
 
 bool decode_document(const std::span<const u8> bytes, value &out) {
   const auto view = nx::nva::View::open(bytes, FORMAT);
-  if (!view || view->version() != VERSION)
+  if (!view || view->version() != DOCUMENT_VERSION)
     return false;
   const std::span<const u8> data = view->chunk(CHUNK_DATA);
   if (data.empty())

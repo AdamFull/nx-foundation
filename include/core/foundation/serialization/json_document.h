@@ -7,6 +7,9 @@
 
 namespace nx::json {
 
+/// The container version encode_document writes and its reader accepts.
+inline constexpr u16 DOCUMENT_VERSION = 1;
+
 /// Parses an authored JSON asset. JSONC line/block comments and trailing
 /// commas are accepted for authoring convenience, then object members whose
 /// names begin with '_' (or equal "$comment") are removed recursively. Those

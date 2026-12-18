@@ -437,7 +437,6 @@ namespace {
 
 constexpr u32 COOKED_FORMAT = nx::nva::fourcc('N', 'X', 'I', 'N');
 constexpr u32 COOKED_ENTRIES = nx::nva::fourcc('E', 'N', 'T', 'S');
-constexpr u16 COOKED_VERSION = 1;
 
 } // namespace
 
