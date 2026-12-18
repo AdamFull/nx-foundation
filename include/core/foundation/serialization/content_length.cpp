@@ -1,5 +1,7 @@
 #include "core/foundation/serialization/content_length.h"
 
+#include "core/foundation/strings/format.h"
+
 namespace nx {
 namespace {
 
@@ -81,6 +83,53 @@ ContentLengthFrame content_length_frame(const nx::string_view buffered,
     return {ContentLengthStatus::Incomplete};
   return {ContentLengthStatus::Ready, body_offset, body_size,
           body_offset + body_size};
+}
+
+ContentLengthStream::ContentLengthStream(const usize max_body,
+                                         const usize max_output) noexcept
+    : m_body_bound(max_body), m_max_body(max_body),
+      m_max_input(max_body + CONTENT_LENGTH_MAX_HEADER + HEADER_END.size() +
+                  4096u),
+      m_max_output(max_output) {}
+
+void ContentLengthStream::set_max_body(const usize bytes) noexcept {
+  m_max_body = bytes < m_body_bound ? bytes : m_body_bound;
+}
+
+bool ContentLengthStream::append(const std::span<const char> bytes) {
+  if (m_in.size() > m_max_input || bytes.size() > m_max_input - m_in.size()) {
+    m_in.clear();
+    return false;
+  }
+  m_in.append(bytes.data(), bytes.size());
+  return true;
+}
+
+bool ContentLengthStream::write(const nx::string_view body) {
+  const nx::string header =
+      nx::format("Content-Length: {}\r\n\r\n", body.size());
+  if (body.size() > m_body_bound || header.size() > m_max_output ||
+      body.size() > m_max_output - header.size() ||
+      m_out.size() > m_max_output - header.size() - body.size())
+    return false;
+  m_out += header;
+  m_out += body;
+  return true;
+}
+
+nx::string ContentLengthStream::take_output() noexcept {
+  nx::string out = std::move(m_out);
+  m_out.clear();
+  return out;
+}
+
+void ContentLengthStream::consume(const usize n) noexcept {
+  m_out.erase(0, n < m_out.size() ? n : m_out.size());
+}
+
+void ContentLengthStream::clear() noexcept {
+  m_in.clear();
+  m_out.clear();
 }
 
 } // namespace nx

@@ -455,6 +455,13 @@ The header holds exactly one `Content-Length` and optionally `Content-Type`;
 any other line is `Invalid`, so an HTTP request sent to a loopback service
 (a web page's `fetch`) never frames as a message.
 
+`ContentLengthStream(max_body, max_output)` is one connection's buffers over
+it. `feed(bytes, on_body)` hands each whole body to `on_body` in order and
+reports `Ok`, `Overflow` (input past `max_body` plus a header), `Invalid` or
+`Stopped` (`on_body` returned false; that body stays buffered). `write(body)`
+frames a reply and refuses one past `max_body` or `max_output`;
+`set_max_body` only lowers the limit.
+
 ## Reflection
 
 `reflection/` (`nx::reflect`) describes types without macros.
