@@ -131,16 +131,24 @@ bool load_document_file(const nx::string_view source, value &out) {
   return true;
 }
 
-future<std::optional<value>> load_document(vfs::AsyncIoService &io,
-                                           const nx::string_view source,
-                                           vfs::AsyncIoRequest request) {
-  return io.async(std::move(request), [path = nx::string(source)](
-                                          vfs::AsyncIoContext &context) {
-    return load_with(
+future<Loaded> load_document(vfs::AsyncIoService &io,
+                             const nx::string_view source,
+                             vfs::AsyncIoRequest request) {
+  auto loading = io.async(std::move(request), [path = nx::string(source)](
+                                                 vfs::AsyncIoContext &context)
+                                                 -> Loaded {
+    std::optional<value> loaded = load_with(
         path.view(),
         [&](const nx::fs::path_view at) { return context.stat(at); },
         [&](const nx::fs::path_view at) { return context.read(at); });
+    if (!loaded)
+      return nx::err(DocumentError::Unreadable);
+    return std::move(*loaded);
   });
+  if (loading.valid())
+    return loading;
+  return io.completed(Loaded(nx::err(io.accepting() ? DocumentError::Busy
+                                                    : DocumentError::Unreadable)));
 }
 
 } // namespace nx::json

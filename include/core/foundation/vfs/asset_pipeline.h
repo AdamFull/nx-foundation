@@ -5,11 +5,13 @@
 #include "core/foundation/core/callable.h"
 #include "core/foundation/core/scope_guard.h"
 #include "core/foundation/fibers/sync.h"
+#include "core/foundation/threading/thread.h"
 #include "core/foundation/threading/thread_pool.h"
 #include "core/foundation/threading/workload.h"
 #include "core/foundation/vfs/async_io.h"
 
 #include <atomic>
+#include <chrono>
 #include <optional>
 
 namespace nx::vfs {
@@ -159,6 +161,8 @@ struct AssetPipelineStatistics {
   u64 peak_prepared_bytes = 0;
   u64 acquire_budget_stalls = 0;
   u64 prepare_budget_stalls = 0;
+  /// Acquisitions left queued because the I/O service's requests were full.
+  u64 io_busy_deferrals = 0;
   u64 priority_promotions = 0;
   nx::workload_statistics acquire_workload;
   nx::workload_statistics prepare_workload;
@@ -356,8 +360,10 @@ public:
           break;
         }
       }
-      if (!waited)
+      if (!waited && !m_io_full)
         return wanted->stage;
+      if (!waited)
+        nx::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
 
@@ -449,6 +455,7 @@ public:
         .peak_prepared_bytes = m_peak_prepared_bytes,
         .acquire_budget_stalls = m_acquire_budget_stalls,
         .prepare_budget_stalls = m_prepare_budget_stalls,
+        .io_busy_deferrals = m_io_busy_deferrals,
         .priority_promotions = m_priority_promotions,
         .acquire_workload = m_acquire_workload.statistics(),
         .prepare_workload = m_prepare_workload.statistics(),
@@ -637,6 +644,7 @@ private:
   }
 
   void start_acquisitions() {
+    m_io_full = false;
     if (m_acquired_bytes >= m_acquired_limit) {
       bool queued = false;
       for (const Entry &entry : m_entries)
@@ -696,6 +704,12 @@ private:
           });
       if (!future.valid()) {
         m_acquire_workload.reject(ticket);
+        // Full for now: the entry stays queued for a later pump.
+        if (m_io->accepting()) {
+          ++m_io_busy_deferrals;
+          m_io_full = true;
+          return;
+        }
         set_terminal(entry, AssetPipelineStage::Failed,
                      AssetFenceStatus::Failed);
         continue;
@@ -921,6 +935,8 @@ private:
   u64 m_stale_requests = 0;
   u64 m_publication_failures = 0;
   u64 m_acquire_budget_stalls = 0;
+  u64 m_io_busy_deferrals = 0;
+  bool m_io_full = false;
   u64 m_prepare_budget_stalls = 0;
   u64 m_priority_promotions = 0;
   bool m_acquire_budget_stalled = false;

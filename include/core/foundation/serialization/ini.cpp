@@ -486,6 +486,8 @@ nx::string_view LoadError::message() const noexcept {
     return "its cooked file is not a document of this version";
   case LoadErrorKind::Invalid:
     return parse.message();
+  case LoadErrorKind::Busy:
+    return "the I/O service is busy";
   }
   return "unknown error";
 }
@@ -535,13 +537,18 @@ nx::result<Document, LoadError> load(const nx::string_view source) {
 future<nx::result<Document, LoadError>> load(vfs::AsyncIoService &io,
                                              const nx::string_view source,
                                              vfs::AsyncIoRequest request) {
-  return io.async(std::move(request), [path = nx::string(source)](
-                                          vfs::AsyncIoContext &context) {
+  auto loading = io.async(std::move(request), [path = nx::string(source)](
+                                                 vfs::AsyncIoContext &context) {
     return load_with(
         path.view(),
         [&](const nx::fs::path_view at) { return context.stat(at); },
         [&](const nx::fs::path_view at) { return context.read(at); });
   });
+  if (loading.valid())
+    return loading;
+  return io.completed(nx::result<Document, LoadError>(
+      nx::err(LoadError{.kind = io.accepting() ? LoadErrorKind::Busy
+                                               : LoadErrorKind::Unreadable})));
 }
 
 } // namespace nx::ini

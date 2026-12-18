@@ -56,11 +56,10 @@ struct AsyncIoService::BudgetWaiter {
 struct AsyncIoService::NativeRequest {
   NativeRequest(thread_pool *pool, nx::string native_path,
                 const u64 read_offset, const u64 read_size,
-                AsyncIoRequest io_request,
-                const bool should_charge_budget) noexcept
+                AsyncIoRequest io_request, const bool is_own_request) noexcept
       : completion(pool), path(std::move(native_path)), offset(read_offset),
         size(read_size), cancellation(std::move(io_request.cancellation)),
-        priority(io_request.priority), charge_budget(should_charge_budget) {}
+        priority(io_request.priority), own_request(is_own_request) {}
 
   completion_source<io_result<nx::blob<u8>>> completion;
   nx::string path;
@@ -71,7 +70,9 @@ struct AsyncIoService::NativeRequest {
   workload_ticket ticket;
   u64 started_at_ns = 0;
   u64 charged = 0;
-  bool charge_budget = true;
+  /// Not part of a request already admitted: it charges the byte budget and
+  /// holds a place among max_requests.
+  bool own_request = true;
 };
 
 void AsyncIoReservation::reset() noexcept {
@@ -263,7 +264,8 @@ AsyncIoService::AsyncIoService(thread_pool &workers,
                                nx::unique_ptr<detail::NativeAsyncIo> native)
     : m_workers(&workers), m_native(std::move(native)),
       m_byte_limit(config.byte_limit),
-      m_native_limit(nx::max(1u, config.max_concurrent_requests)) {
+      m_native_limit(nx::max(1u, config.max_concurrent_requests)),
+      m_request_limit(nx::max(1u, config.max_requests)) {
   const u32 blocking = workers.blocking_thread_count();
   m_fallback_limit = nx::max(1u, config.max_concurrent_requests);
   if (blocking > 1)
@@ -348,10 +350,14 @@ future<io_result<void>> AsyncIoService::submit_change(const path_view path,
                                                       ChangeFn change) {
   if (m_workers == nullptr || m_stopping.load(std::memory_order_acquire))
     return {};
+  if (!admit_request())
+    return refuse_busy<io_result<void>>();
   completion_source<io_result<void>> source(m_workers);
   future<io_result<void>> result = source.get_future();
-  if (!result.valid())
+  if (!result.valid()) {
+    release_request();
     return {};
+  }
   const workload_ticket ticket = m_workload.submit();
   // Changes are ordered per file, so every spelling of one shares a key.
   nx::string asked(path.native());
@@ -363,13 +369,22 @@ future<io_result<void>> AsyncIoService::submit_change(const path_view path,
                            cancellation = std::move(request.cancellation),
                            change = std::move(change)]() mutable {
     fiber::run_blocking([&] {
+      bool held = true;
+      const auto release = [&] {
+        if (std::exchange(held, false))
+          release_request();
+      };
       try {
-        source.set_value(
+        io_result<void> outcome =
             measure_workload(m_workload, ticket, cancellation,
-                             [&] { return change(path_view(asked.view())); }));
+                             [&] { return change(path_view(asked.view())); });
+        release();
+        source.set_value(std::move(outcome));
       } catch (const task_cancelled &) {
+        release();
         source.set_cancelled();
       } catch (...) {
+        release();
         source.set_exception(std::current_exception());
       }
     });
@@ -377,6 +392,7 @@ future<io_result<void>> AsyncIoService::submit_change(const path_view path,
   }};
   if (!job) {
     m_workload.reject(ticket);
+    release_request();
     return {};
   }
   {
@@ -412,17 +428,21 @@ void AsyncIoService::finish_change(const nx::string_view path) noexcept {
 future<io_result<nx::blob<u8>>>
 AsyncIoService::enqueue_native(nx::string path, const u64 offset,
                                const u64 size, AsyncIoRequest request,
-                               const bool whole_read, const bool charge_budget,
+                               const bool whole_read, const bool own_request,
                                thread_pool *const continuation_pool) {
   if (!m_workers || !m_native || m_stopping.load(std::memory_order_acquire))
     return {};
+  if (own_request && !admit_request())
+    return refuse_busy<io_result<nx::blob<u8>>>();
 
   NativeRequest *pending =
       nx::allocate<NativeRequest>(continuation_pool, std::move(path), offset,
-                                  size, std::move(request), charge_budget);
+                                  size, std::move(request), own_request);
   if (pending == nullptr || !pending->completion.valid()) {
     if (pending != nullptr)
       nx::release(pending);
+    if (own_request)
+      release_request();
     return {};
   }
   future<io_result<nx::blob<u8>>> result = pending->completion.get_future();
@@ -447,6 +467,8 @@ AsyncIoService::enqueue_native(nx::string path, const u64 offset,
       }
     } catch (...) {
       m_workload.reject(pending->ticket);
+      if (own_request)
+        release_request();
       pending->completion.set_exception(std::current_exception());
       nx::release(pending);
       return result;
@@ -473,7 +495,7 @@ AsyncIoService::take_ready_native_locked() noexcept {
     nx::vector<NativeRequest *> &queue = m_native_pending[priority];
     for (usize i = 0; i < queue.size(); ++i) {
       NativeRequest *request = queue[i];
-      const u64 charge = !request->charge_budget || m_byte_limit == 0
+      const u64 charge = !request->own_request || m_byte_limit == 0
                              ? 0
                              : nx::min(request->size, m_byte_limit);
       const bool cancelled = request->cancellation.stop_requested();
@@ -560,12 +582,35 @@ void AsyncIoService::complete_native(NativeRequest *request,
     wake_budget_waiters_locked();
   }
 
+  if (request->own_request)
+    release_request();
   if (cancelled)
     request->completion.set_cancelled();
   else
     request->completion.set_value(std::move(result));
   nx::release(request);
   pump_native();
+}
+
+bool AsyncIoService::admit_request() noexcept {
+  u32 now = m_requests.load(std::memory_order_relaxed);
+  do {
+    if (now >= m_request_limit) {
+      m_busy_refusals.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
+  } while (!m_requests.compare_exchange_weak(
+      now, now + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
+  u32 peak = m_peak_requests.load(std::memory_order_relaxed);
+  while (peak < now + 1 && !m_peak_requests.compare_exchange_weak(
+                               peak, now + 1, std::memory_order_relaxed))
+    ;
+  return true;
+}
+
+void AsyncIoService::release_request() noexcept {
+  NX_ASSERT(m_requests.load(std::memory_order_relaxed) != 0);
+  m_requests.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 void AsyncIoService::enqueue_fallback(const task_priority priority,
@@ -768,6 +813,10 @@ AsyncIoStatistics AsyncIoService::statistics() const noexcept {
       .writes = m_writes.load(std::memory_order_relaxed),
       .bytes_written = m_bytes_written.load(std::memory_order_relaxed),
       .removals = m_removals.load(std::memory_order_relaxed),
+      .request_limit = m_request_limit,
+      .requests = m_requests.load(std::memory_order_relaxed),
+      .peak_requests = m_peak_requests.load(std::memory_order_relaxed),
+      .busy_refusals = m_busy_refusals.load(std::memory_order_relaxed),
       .backend = m_native ? m_native->backend() : AsyncIoBackend::Blocking,
   };
 }

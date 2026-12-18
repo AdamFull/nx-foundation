@@ -366,7 +366,7 @@ TEST_CASE("fs::to_string names every io_error") {
   CHECK(fs::to_string(fs::io_error::OpenFailed) == "open failed");
   CHECK(fs::to_string(fs::io_error::ReadFailed) == "read failed");
   CHECK(fs::to_string(fs::io_error::WriteFailed) == "write failed");
-  CHECK(fs::to_string(fs::io_error::Busy) == "held by another");
+  CHECK(fs::to_string(fs::io_error::Busy) == "busy");
   CHECK(fs::to_string(fs::io_error::ReadOnly) == "read-only");
   CHECK(fs::to_string(fs::io_error::NotSupported) == "not supported");
   CHECK(fs::to_string(fs::io_error::Unknown) == "unknown error");

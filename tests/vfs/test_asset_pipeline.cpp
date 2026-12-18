@@ -1,5 +1,6 @@
 #include "framework/nxtest.h"
 
+#include "core/foundation/threading/thread.h"
 #include "core/foundation/threading/thread_pool.h"
 #include "core/foundation/vfs/asset_pipeline.h"
 
@@ -139,6 +140,45 @@ TEST_CASE("asset pipeline: duplicate generation shares acquire and prepare") {
   CHECK(pipeline.release(second));
   CHECK(pipeline.release(third));
   CHECK(pipeline.statistics().assets == 0u);
+}
+
+TEST_CASE("asset pipeline: an acquisition the I/O service has no room for "
+          "waits in the queue") {
+  MountedFiles mounted;
+  mounted.add("/later", "loaded");
+  nx::vfs::AsyncIoService io(io_workers(),
+                             {.max_concurrent_requests = 1, .max_requests = 1});
+  nx::thread_pool workers({.thread_count = 2});
+  Pipeline pipeline(io, workers);
+  std::atomic<bool> open{false};
+  auto holder = io.async({}, [&](nx::vfs::AsyncIoContext &) {
+    while (!open.load(std::memory_order_acquire))
+      nx::this_thread::sleep_for(std::chrono::microseconds(200));
+  });
+  REQUIRE(holder.valid());
+
+  const nx::vfs::AssetLoadHandle handle =
+      pipeline.request({.key = "/later", .generation = 1}, reader(), decoder());
+  REQUIRE(handle.valid());
+  pipeline.pump();
+  pipeline.pump();
+  CHECK(pipeline.stage(handle) == nx::vfs::AssetPipelineStage::Queued);
+  CHECK(pipeline.statistics().io_busy_deferrals >= 2u);
+
+  workers.submit([&] {
+    nx::this_thread::sleep_for(std::chrono::milliseconds(20));
+    open.store(true, std::memory_order_release);
+  });
+  CHECK(pipeline.wait(handle) == nx::vfs::AssetPipelineStage::ReadyToPublish);
+  holder.get();
+  nx::string published;
+  REQUIRE(pipeline.publish(
+      handle, [&](Product &&product, nx::string_view, const u64) {
+        published = std::move(product.text);
+        return true;
+      }));
+  CHECK(published == "loaded");
+  CHECK(pipeline.release(handle));
 }
 
 TEST_CASE("asset pipeline: a published generation keeps its completed fence") {

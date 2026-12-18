@@ -100,6 +100,8 @@ enum class LoadErrorKind : u8 {
   Malformed,
   /// The source text does not parse (LoadError::parse says where).
   Invalid,
+  /// The I/O service had no room for the load; a later one may succeed.
+  Busy,
 };
 
 struct LoadError {

@@ -304,9 +304,16 @@ cancellation and a byte budget.
   request runs alone. A native read waiting for bytes holds back every
   native read queued after it, so smaller ones cannot starve it. `take_reservation` keeps a read's bytes charged until
   its consumer is done.
+- `max_requests` (4096) bounds requests asked and not yet finished. One past
+  it completes at once with `io_error::Busy`; `async` whose result is no
+  `io_result` gives an empty future while `accepting()` stays true. Reads an
+  admitted request makes through its `AsyncIoContext` are not counted, so a
+  running job never meets Busy. `load_document` and `ini::load(io, …)` give
+  their own Busy; the asset pipeline keeps such an acquisition queued.
 - One path's writes and removals run in order. Cancellation stops one not
   yet started; shutdown finishes those asked before it.
-- `statistics()`: backend, bytes in flight, native against fallback reads.
+- `statistics()`: backend, bytes in flight, native against fallback reads,
+  requests and their peak against the limit, Busy refusals.
 
 ### Staged asset pipeline
 

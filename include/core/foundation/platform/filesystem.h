@@ -287,7 +287,7 @@ enum class io_error : u32 {
   OpenFailed,
   ReadFailed,
   WriteFailed,
-  /// Held by another: a file_lock someone else has.
+  /// Held by another (a file_lock someone else has), or a full queue.
   Busy,
   /// The target cannot be written: a read-only device or filesystem.
   ReadOnly,
@@ -328,7 +328,7 @@ struct file_error {
   case io_error::WriteFailed:
     return "write failed";
   case io_error::Busy:
-    return "held by another";
+    return "busy";
   case io_error::ReadOnly:
     return "read-only";
   case io_error::NotSupported:

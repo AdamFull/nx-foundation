@@ -4,6 +4,7 @@
 #include "core/foundation/threading/thread_pool.h"
 #include "vfs_fixture.h"
 
+#include "core/foundation/serialization/async_documents.h"
 #include "core/foundation/strings/format.h"
 #include "core/foundation/vfs/async_io.h"
 #include "core/foundation/vfs/native_async_io.h"
@@ -501,6 +502,74 @@ TEST_CASE("async vfs: shutdown waits for a native submit in progress") {
   stopper.join();
   CHECK(gate.shut.load());
   CHECK_FALSE(gate.submit_outlived_backend.load());
+}
+
+TEST_CASE("async vfs: a request past the limit is refused as busy, and one "
+          "inside an admitted request is not") {
+  vfs_fixture::scoped_vfs guard;
+  vfs_fixture::temp_dir dir("async_busy");
+  const nx::vector<u8> source{1, 2, 3, 4, 5, 6, 7, 8};
+  REQUIRE(nx::fs::file_write(dir.file("asset.bin").view(), source));
+  REQUIRE(nx::vfs::mount("/", nx::vfs::make_host_device(dir.view())).valid());
+
+  nx::vfs::AsyncIoService io(io_workers(),
+                             {.max_concurrent_requests = 1, .max_requests = 2});
+  std::atomic<bool> started{false};
+  std::atomic<bool> open{false};
+  const auto held = [&](nx::vfs::AsyncIoContext &context) {
+    started.store(true, std::memory_order_release);
+    (void)wait_for_flag(open);
+    return context.read_range("/asset.bin", 2, 4);
+  };
+  auto first = io.async({}, held);
+  auto second = io.async({}, held);
+  REQUIRE(first.valid());
+  REQUIRE(second.valid());
+  REQUIRE(wait_for_flag(started));
+
+  const auto busy = [](auto refused) {
+    REQUIRE(refused.valid());
+    auto result = refused.get();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().kind == nx::fs::io_error::Busy);
+  };
+  busy(io.read("/asset.bin"));
+  busy(io.read_range("/asset.bin", 0, 4));
+  busy(io.list("/"));
+  busy(io.write("/out.bin", nx::blob<u8>({1})));
+  busy(io.remove("/asset.bin"));
+  CHECK_FALSE(io.async({}, [](nx::vfs::AsyncIoContext &) {}).valid());
+  auto json = nx::json::load_document(io, "/asset.json");
+  REQUIRE(json.valid());
+  const nx::json::Loaded json_result = json.get();
+  REQUIRE_FALSE(json_result);
+  CHECK(json_result.error() == nx::json::DocumentError::Busy);
+  auto ini = nx::ini::load(io, "/asset.ini");
+  REQUIRE(ini.valid());
+  auto ini_result = ini.get();
+  REQUIRE_FALSE(ini_result);
+  CHECK(ini_result.error().kind == nx::ini::LoadErrorKind::Busy);
+  nx::vfs::AsyncIoStatistics stats = io.statistics();
+  CHECK(stats.request_limit == 2u);
+  CHECK(stats.requests == 2u);
+  CHECK(stats.busy_refusals == 8u);
+
+  open.store(true, std::memory_order_release);
+  for (auto *one : {&first, &second}) {
+    auto result = one->get();
+    REQUIRE(result);
+    REQUIRE(result->size() == 4u);
+    CHECK((*result)[0] == 3u);
+  }
+  auto again = io.read("/asset.bin");
+  REQUIRE(again.valid());
+  auto result = again.get();
+  REQUIRE(result);
+  CHECK(result->size() == source.size());
+  stats = io.statistics();
+  CHECK(stats.requests == 0u);
+  CHECK(stats.peak_requests == 2u);
+  CHECK(nx::fs::exists(dir.file("asset.bin").view()));
 }
 
 TEST_CASE("async vfs: shutdown cancels queued requests and waits for them") {

@@ -16,7 +16,9 @@ namespace nx::vfs {
 
 namespace detail {
 class NativeAsyncIo;
-}
+template <typename R> struct is_io_result : std::false_type {};
+template <typename T> struct is_io_result<io_result<T>> : std::true_type {};
+} // namespace detail
 
 enum class AsyncIoBackend : u8 {
   Blocking,
@@ -49,6 +51,10 @@ struct AsyncIoConfig {
   u64 byte_limit = 64u * 1024u * 1024u;
   /// Names the native backend's completion thread.
   const char *thread_name = "nx-io";
+  /// Requests submitted and not yet finished, queued or running. One asked
+  /// for past it completes at once with io_error::Busy, or for async() with
+  /// a result that is no io_result, as an empty future.
+  u32 max_requests = 4096;
   /// Prefer the platform kernel backend for host-backed files. Archive,
   /// memory, and custom devices run on blocking-service threads instead.
   bool enable_native_backend = true;
@@ -77,6 +83,10 @@ struct AsyncIoStatistics {
   u64 writes = 0;
   u64 bytes_written = 0;
   u64 removals = 0;
+  u32 request_limit = 0;
+  u32 requests = 0;
+  u32 peak_requests = 0;
+  u64 busy_refusals = 0;
   AsyncIoBackend backend = AsyncIoBackend::Blocking;
 };
 
@@ -188,6 +198,22 @@ public:
   AsyncIoService &operator=(const AsyncIoService &) = delete;
 
   [[nodiscard]] bool valid() const noexcept { return m_workers != nullptr; }
+  /// Whether a request may still be admitted: an empty future from a
+  /// service that is accepting means its requests are full for now.
+  [[nodiscard]] bool accepting() const noexcept {
+    return m_workers != nullptr && !m_stopping.load(std::memory_order_acquire);
+  }
+  /// A future already holding @p value, for a wrapper that turns an async()
+  /// refusal into its own failure; empty without workers.
+  template <typename R> [[nodiscard]] future<R> completed(R value) {
+    if (m_workers == nullptr)
+      return {};
+    completion_source<R> source(m_workers);
+    future<R> result = source.get_future();
+    if (result.valid())
+      source.set_value(std::move(value));
+    return result;
+  }
   [[nodiscard]] u32 concurrency_limit() const noexcept {
     return m_fallback_limit;
   }
@@ -197,10 +223,14 @@ public:
   [[nodiscard]] future<R> async(AsyncIoRequest request, F &&operation) {
     if (m_workers == nullptr || m_stopping.load(std::memory_order_acquire))
       return {};
+    if (!admit_request())
+      return refuse_busy<R>();
     completion_source<R> source(m_workers);
     future<R> result = source.get_future();
-    if (!result.valid())
+    if (!result.valid()) {
+      release_request();
       return {};
+    }
 
     const workload_ticket ticket = m_workload.submit();
     const task_priority priority = request.priority;
@@ -225,25 +255,37 @@ public:
             }
           };
           // Nothing may leave run_blocking by exception, so the outcome is
-          // settled on the blocking-service thread.
+          // settled on the blocking-service thread. The place is given back
+          // first, so a continuation may ask again at once.
           fiber::run_blocking([&] {
+            bool held = true;
+            const auto release = [&] {
+              if (std::exchange(held, false))
+                release_request();
+            };
             try {
               if constexpr (std::is_void_v<R>) {
                 measure_workload(m_workload, ticket, cancellation, run);
+                release();
                 source.set_value();
               } else {
-                source.set_value(
-                    measure_workload(m_workload, ticket, cancellation, run));
+                R value =
+                    measure_workload(m_workload, ticket, cancellation, run);
+                release();
+                source.set_value(std::move(value));
               }
             } catch (const task_cancelled &) {
+              release();
               source.set_cancelled();
             } catch (...) {
+              release();
               source.set_exception(std::current_exception());
             }
           });
         }};
     if (!job) {
       m_workload.reject(ticket);
+      release_request();
       return {};
     }
     enqueue_fallback(priority, std::move(job));
@@ -289,6 +331,15 @@ private:
   };
   using ChangeFn = nx::unique_function<io_result<void>(path_view)>;
 
+  [[nodiscard]] bool admit_request() noexcept;
+  void release_request() noexcept;
+  template <typename R> [[nodiscard]] future<R> refuse_busy() {
+    if constexpr (detail::is_io_result<R>::value)
+      return completed<R>(err(file_error{io_error::Busy, 0}));
+    else
+      return {};
+  }
+
   [[nodiscard]] future<io_result<void>>
   submit_change(path_view path, AsyncIoRequest request, ChangeFn change);
   void finish_change(nx::string_view path) noexcept;
@@ -305,7 +356,7 @@ private:
                                           task_priority &priority) noexcept;
   [[nodiscard]] future<io_result<nx::blob<u8>>>
   enqueue_native(nx::string path, u64 offset, u64 size, AsyncIoRequest request,
-                 bool whole_read, bool charge_budget,
+                 bool whole_read, bool own_request,
                  thread_pool *continuation_pool);
   void pump_native() noexcept;
   void submit_native(NativeRequest *request) noexcept;
@@ -332,6 +383,10 @@ private:
   std::atomic<u64> m_native_reads{0};
   std::atomic<u64> m_fallback_reads{0};
   std::atomic<u64> m_native_cancellations{0};
+  const u32 m_request_limit = 1;
+  std::atomic<u32> m_requests{0};
+  std::atomic<u32> m_peak_requests{0};
+  std::atomic<u64> m_busy_refusals{0};
   nx::vector<NativeRequest *>
       m_native_pending[static_cast<usize>(task_priority::Count)];
   u32 m_native_active = 0;
