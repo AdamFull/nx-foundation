@@ -1337,6 +1337,12 @@ bool in_fiber() noexcept {
   return worker && worker->current != &worker->thread_fiber;
 }
 
+const void *running() noexcept {
+  const Worker *const worker = current_worker();
+  return worker ? static_cast<const void *>(worker->current)
+                : static_cast<const void *>(&t_local);
+}
+
 void for_each_waiting(
     const function_ref<void(const waiting_fiber &)> each) noexcept {
   for (const std::atomic<SchedulerState *> &slot : g_schedulers) {

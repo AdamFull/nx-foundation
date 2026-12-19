@@ -613,17 +613,23 @@ TEST_CASE("fiber scheduler: run_blocking moves the job to a service thread "
   bool during_on_main = true;
   bool after_on_worker = false;
   bool local_followed = false;
+  const void *running_before = nullptr;
+  bool running_followed = false;
+  bool running_returned = false;
   auto body = [&] {
     u32 marker = 0;
     nx::fiber::set_fiber_local(&marker);
     before = nx::this_thread::id();
+    running_before = nx::fiber::running();
     nx::fiber::run_blocking([&] {
       during = nx::this_thread::id();
+      running_followed = nx::fiber::running() == running_before;
       during_on_worker = scheduler.on_worker_thread();
       during_on_main = scheduler.on_main_thread();
       local_followed = nx::fiber::fiber_local() == &marker;
     });
     after_on_worker = scheduler.on_worker_thread();
+    running_returned = nx::fiber::running() == running_before;
   };
   const nx::fiber::job job = job_of(body);
   nx::fiber::counter counter;
@@ -634,6 +640,9 @@ TEST_CASE("fiber scheduler: run_blocking moves the job to a service thread "
   CHECK_FALSE(during_on_main);
   CHECK(local_followed);
   CHECK(after_on_worker);
+  CHECK(running_followed);
+  CHECK(running_returned);
+  CHECK(running_before != nx::fiber::running());
 }
 
 TEST_CASE("fiber scheduler: a worker keeps running jobs while another job "

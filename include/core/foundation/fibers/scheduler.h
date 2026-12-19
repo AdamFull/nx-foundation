@@ -66,6 +66,10 @@ void set_fiber_local(void *value, local_slot slot = local_slot::User) noexcept;
 /// Whether the caller runs on a pooled fiber's stack rather than its thread's.
 [[nodiscard]] bool in_fiber() noexcept;
 
+/// The running fiber, or the thread where no scheduler runs one: two callers
+/// get the same value only while they are the same one.
+[[nodiscard]] const void *running() noexcept;
+
 class context;
 
 enum class wait_kind : u8 { Nothing, Counter, Sync, Sleep };
