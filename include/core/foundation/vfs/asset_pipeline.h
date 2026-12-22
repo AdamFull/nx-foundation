@@ -4,6 +4,7 @@
 #include "core/foundation/containers/string_map.h"
 #include "core/foundation/core/callable.h"
 #include "core/foundation/core/scope_guard.h"
+#include "core/foundation/diagnostics/profiler.h"
 #include "core/foundation/fibers/sync.h"
 #include "core/foundation/threading/thread.h"
 #include "core/foundation/threading/thread_pool.h"
@@ -704,6 +705,7 @@ private:
             return nx::measure_workload(
                 m_acquire_workload, ticket, cancellation,
                 [&] {
+                  NX_PROFILE_ZONE("asset::acquire");
                   Acquired value = operation->acquire(
                       context, operation->key.view(), cancellation);
                   return typename Entry::AcquiredStage{
@@ -808,6 +810,7 @@ private:
             return nx::measure_workload(
                 m_prepare_workload, ticket, cancellation,
                 [&] {
+                  NX_PROFILE_ZONE("asset::prepare");
                   return operation->prepare(std::move(source->value),
                                             operation->key.view(),
                                             cancellation);
