@@ -140,6 +140,7 @@ void AsyncIoContext::record_range_read(const u64 bytes) noexcept {
   m_service.m_range_reads.fetch_add(1, std::memory_order_relaxed);
   m_service.m_fallback_reads.fetch_add(1, std::memory_order_relaxed);
   m_service.m_bytes_read.fetch_add(bytes, std::memory_order_relaxed);
+  m_service.hold_back(bytes, m_cancellation);
 }
 
 // A native read needs no thread while the kernel runs it, so the request gives
@@ -165,7 +166,7 @@ AsyncIoContext::wait_native(future<io_result<nx::blob<u8>>> &pending) {
 io_result<nx::blob<u8>> AsyncIoContext::read(const path_view path,
                                              const u64 max_bytes) {
   detail::NativeReadFile native;
-  if (m_service.m_native && detail::resolve_native_read(path, native) &&
+  if (m_service.reads_natively() && detail::resolve_native_read(path, native) &&
       native.info.size <= std::numeric_limits<usize>::max() &&
       (max_bytes == 0 || native.info.size <= max_bytes)) {
     reserve(native.info.size);
@@ -194,8 +195,11 @@ io_result<nx::blob<u8>> AsyncIoContext::read(const path_view path,
         (max_bytes != 0 && size > max_bytes))
       return err(file_error{io_error::FileTooLarge, 0});
     auto result = read_exact(*this, std::move(stream), 0, size);
-    if (result)
+    if (result) {
       m_service.m_bytes_read.fetch_add(size, std::memory_order_relaxed);
+      m_service.hold_back(size, m_cancellation);
+      throw_if_cancelled();
+    }
     return result;
   }
 
@@ -219,6 +223,8 @@ io_result<nx::blob<u8>> AsyncIoContext::read(const path_view path,
   }
   throw_if_cancelled();
   m_service.m_bytes_read.fetch_add(bytes.size(), std::memory_order_relaxed);
+  m_service.hold_back(bytes.size(), m_cancellation);
+  throw_if_cancelled();
   return nx::blob<u8>(bytes.begin(), bytes.end());
 }
 
@@ -226,7 +232,7 @@ io_result<nx::blob<u8>> AsyncIoContext::read_range(const path_view path,
                                                    const u64 offset,
                                                    const u64 size) {
   detail::NativeReadFile native;
-  if (m_service.m_native && detail::resolve_native_read(path, native) &&
+  if (m_service.reads_natively() && detail::resolve_native_read(path, native) &&
       offset <= native.info.size && size <= native.info.size - offset &&
       size <= std::numeric_limits<usize>::max()) {
     reserve(size);
@@ -253,8 +259,11 @@ io_result<nx::blob<u8>> AsyncIoContext::read_range(const path_view path,
       (offset > nx::cast<u64>(length) || size > nx::cast<u64>(length) - offset))
     return err(file_error{io_error::InvalidArgument, 0});
   auto result = read_exact(*this, std::move(stream), offset, size);
-  if (result)
+  if (result) {
     m_service.m_bytes_read.fetch_add(size, std::memory_order_relaxed);
+    m_service.hold_back(size, m_cancellation);
+    throw_if_cancelled();
+  }
   return result;
 }
 
@@ -270,8 +279,8 @@ AsyncIoService::AsyncIoService(thread_pool &workers,
                                nx::unique_ptr<detail::NativeAsyncIo> native)
     : m_workers(&workers), m_native(std::move(native)),
       m_byte_limit(config.byte_limit),
-      m_native_limit(nx::max(1u, config.max_concurrent_requests)),
-      m_request_limit(nx::max(1u, config.max_requests)) {
+      m_request_limit(nx::max(1u, config.max_requests)),
+      m_native_limit(nx::max(1u, config.max_concurrent_requests)) {
   const u32 blocking = workers.blocking_thread_count();
   m_fallback_limit = nx::max(1u, config.max_concurrent_requests);
   if (blocking > 1)
@@ -372,7 +381,7 @@ future<io_result<nx::blob<u8>>> AsyncIoService::read_native_first(
                                 (max_bytes == 0 || file_size <= max_bytes)
                           : offset <= file_size && size <= file_size - offset &&
                                 size <= std::numeric_limits<usize>::max();
-    if (resolved && fits) {
+    if (resolved && fits && reads_natively()) {
       enqueue_native(std::move(native.path), whole_read ? 0 : offset,
                      whole_read ? file_size : size, std::move(request),
                      whole_read, true, std::move(source));
@@ -855,6 +864,64 @@ void AsyncIoService::release_bytes(const u64 bytes) noexcept {
 void AsyncIoService::throw_if_stopping() const {
   if (m_stopping.load(std::memory_order_acquire))
     throw task_cancelled{};
+}
+
+StorageSpeed StorageSpeed::of(const f64 megabytes_per_second,
+                              const f64 latency_ms) noexcept {
+  constexpr f64 MOST_MEGABYTES = 1e6;
+  constexpr f64 MOST_MILLISECONDS = 1e3;
+  StorageSpeed speed;
+  if (megabytes_per_second > 0.0)
+    speed.bytes_per_second = nx::max(
+        u64{1},
+        nx::cast<u64>(nx::min(megabytes_per_second, MOST_MEGABYTES) * 1e6));
+  if (latency_ms > 0.0)
+    speed.latency = std::chrono::microseconds{
+        nx::cast<i64>(nx::min(latency_ms, MOST_MILLISECONDS) * 1e3)};
+  return speed;
+}
+
+void AsyncIoService::emulate_storage(const StorageSpeed &speed) noexcept {
+  nx::scoped_lock lock(m_speed_lock);
+  m_speed = {.bytes_per_second = speed.bytes_per_second,
+             .latency = std::clamp(speed.latency, std::chrono::microseconds{0},
+                                   std::chrono::microseconds{1'000'000})};
+  m_storage_free = {};
+  m_slowed.store(m_speed.bytes_per_second != 0 || m_speed.latency.count() != 0,
+                 std::memory_order_release);
+}
+
+StorageSpeed AsyncIoService::emulated_storage() const noexcept {
+  nx::scoped_lock lock(m_speed_lock);
+  return m_speed;
+}
+
+void AsyncIoService::hold_back(
+    const u64 bytes, const cancellation_token &cancellation) noexcept {
+  using clock = std::chrono::steady_clock;
+  constexpr std::chrono::milliseconds SLICE{5};
+  if (!m_slowed.load(std::memory_order_acquire))
+    return;
+  clock::time_point due;
+  {
+    nx::scoped_lock lock(m_speed_lock);
+    m_storage_free = std::max(m_storage_free, clock::now());
+    if (m_speed.bytes_per_second != 0)
+      m_storage_free += std::chrono::duration_cast<clock::duration>(
+          std::chrono::duration<f64>(nx::cast<f64>(bytes) /
+                                     nx::cast<f64>(m_speed.bytes_per_second)));
+    due = m_storage_free + m_speed.latency;
+  }
+  // In slices, so that a cancelled read, a shutdown or the emulation's end
+  // does not wait a slow read out.
+  while (m_slowed.load(std::memory_order_acquire) &&
+         !cancellation.stop_requested() &&
+         !m_stopping.load(std::memory_order_acquire)) {
+    const clock::duration left = due - clock::now();
+    if (left <= clock::duration::zero())
+      return;
+    fiber::sleep_for(std::min<clock::duration>(left, SLICE));
+  }
 }
 
 AsyncIoStatistics AsyncIoService::statistics() const noexcept {

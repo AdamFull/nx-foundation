@@ -116,6 +116,14 @@ private:
   u16 m_port = 0;
 };
 
+struct UdpOptions {
+  /// May send to a broadcast address.
+  bool broadcast = false;
+  /// Other sockets bound this way may take the same port. A broadcast reaches
+  /// them all, a datagram to one address only one of them.
+  bool shared = false;
+};
+
 class UdpSocket {
 public:
   UdpSocket() = default;
@@ -126,7 +134,7 @@ public:
   UdpSocket(const UdpSocket &) = delete;
   UdpSocket &operator=(const UdpSocket &) = delete;
 
-  [[nodiscard]] bool bind(const Endpoint &at);
+  [[nodiscard]] bool bind(const Endpoint &at, UdpOptions options = {});
   [[nodiscard]] bool open() const noexcept;
   void close();
 

@@ -618,7 +618,7 @@ void UdpSocket::close() {
   m_local = {};
 }
 
-bool UdpSocket::bind(const Endpoint &at) {
+bool UdpSocket::bind(const Endpoint &at, const UdpOptions options) {
   close();
   if (!started()) {
     nx::loge("net: no socket layer on this platform");
@@ -632,6 +632,22 @@ bool UdpSocket::bind(const Endpoint &at) {
   const native s = open_socket(af_of(at.family()), SOCK_DGRAM, IPPROTO_UDP);
   if (bad(s)) {
     nx::loge("net: could not open a udp socket");
+    return false;
+  }
+
+  const auto allow = [s](const int option) {
+    const int on = 1;
+    return ::setsockopt(s, SOL_SOCKET, option,
+                        reinterpret_cast<const char *>(&on), sizeof(on)) == 0;
+  };
+  bool allowed = (!options.broadcast || allow(SO_BROADCAST)) &&
+                 (!options.shared || allow(SO_REUSEADDR));
+#if NX_PLATFORM_APPLE
+  allowed = allowed && (!options.shared || allow(SO_REUSEPORT));
+#endif
+  if (!allowed) {
+    nx::loge("net: could not set a udp socket's options");
+    shut(widen(s));
     return false;
   }
 

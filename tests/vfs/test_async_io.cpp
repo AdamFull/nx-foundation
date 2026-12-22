@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace {
 
@@ -240,6 +242,65 @@ TEST_CASE("async vfs: host files use the native kernel backend") {
     CHECK(stats.fallback_reads == 0u);
   }
   CHECK(stats.bytes_read == source.size() * 2u + 8193u);
+}
+
+TEST_CASE("async vfs: emulated storage gives bytes no faster than its speed") {
+  using clock = std::chrono::steady_clock;
+  vfs_fixture::scoped_vfs guard;
+  vfs_fixture::temp_dir dir("async_slow");
+  const nx::vector<u8> source(100'000u, u8{7});
+  REQUIRE(nx::fs::file_write(dir.file("asset.bin").view(), source));
+  REQUIRE(nx::vfs::mount("/", nx::vfs::make_host_device(dir.view())).valid());
+  nx::vfs::AsyncIoService io(io_workers(), {.max_concurrent_requests = 4,
+                                            .byte_limit = 4u * 1024u * 1024u});
+
+  // One megabyte a second between them: four of 100 KB at once take 0.4 s.
+  io.emulate_storage(nx::vfs::StorageSpeed::of(1.0, 0.0));
+  CHECK(io.emulated_storage().bytes_per_second == 1'000'000u);
+  const auto started = clock::now();
+  auto first = io.read("/asset.bin");
+  auto second = io.read_range("/asset.bin", 0, source.size());
+  auto third = io.async({}, [](nx::vfs::AsyncIoContext &context) {
+    return context.read("/asset.bin");
+  });
+  auto fourth = io.async({}, [&](nx::vfs::AsyncIoContext &context) {
+    return context.read_range("/asset.bin", 0, source.size());
+  });
+  for (auto *const each : {&first, &second, &third, &fourth}) {
+    REQUIRE(each->valid());
+    const auto read = each->get();
+    REQUIRE(read);
+    CHECK(read->size() == source.size());
+  }
+  CHECK(clock::now() - started >= std::chrono::milliseconds(395));
+  CHECK(io.statistics().native_reads == 0u);
+
+  // A read held back ends at once when it is cancelled or the emulation ends.
+  io.emulate_storage(nx::vfs::StorageSpeed::of(0.001, 0.0));
+  auto held = io.read("/asset.bin");
+  nx::cancellation_source cancel;
+  auto dropped = io.read("/asset.bin", {.cancellation = cancel.token()});
+  nx::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK_FALSE(held.ready());
+  const auto cancelled = clock::now();
+  cancel.request_stop();
+  CHECK_THROWS(dropped.get());
+  io.emulate_storage({});
+  const auto released = held.get();
+  REQUIRE(released);
+  CHECK(released->size() == source.size());
+  CHECK(clock::now() - cancelled < std::chrono::seconds(10));
+}
+
+TEST_CASE("async vfs: a storage speed keeps to figures it can hold") {
+  const auto none = nx::vfs::StorageSpeed::of(0.0, -3.0);
+  CHECK(none.bytes_per_second == 0u);
+  CHECK(none.latency.count() == 0);
+  const auto odd = nx::vfs::StorageSpeed::of(
+      std::nan(""), std::numeric_limits<f64>::infinity());
+  CHECK(odd.bytes_per_second == 0u);
+  CHECK(odd.latency == std::chrono::seconds(1));
+  CHECK(nx::vfs::StorageSpeed::of(1e-9, 0.0).bytes_per_second == 1u);
 }
 
 TEST_CASE("async vfs: a host file past Windows' MAX_PATH reads natively") {

@@ -1,5 +1,6 @@
 #include "framework/nxtest.h"
 
+#include "core/foundation/strings/format.h"
 #include "core/foundation/threading/thread.h"
 #include "core/foundation/threading/thread_pool.h"
 #include "core/foundation/vfs/asset_pipeline.h"
@@ -407,6 +408,47 @@ TEST_CASE("asset pipeline: queued work ages across priority lanes") {
   CHECK(pipeline.statistics().priority_promotions == 1u);
   CHECK(pipeline.release(old));
   CHECK(pipeline.release(fresh));
+  pipeline.shutdown();
+}
+
+TEST_CASE("asset pipeline: a burst of requests does not age what waits, and "
+          "equals go in the order asked") {
+  MountedFiles mounted;
+  nx::vfs::AsyncIoService io(io_workers(), {.max_concurrent_requests = 1});
+  nx::thread_pool workers({.thread_count = 1});
+  Pipeline pipeline(io, workers);
+  pipeline.set_limits(0, 1);
+  pipeline.set_priority_aging(2);
+
+  nx::vector<nx::vfs::AssetLoadHandle> waiting;
+  for (u32 i = 0; i < 40; ++i) {
+    const nx::string path = nx::format("/far{}", i);
+    mounted.add(path.view(), "far");
+    waiting.push_back(
+        pipeline.request({.key = path.view(),
+                          .generation = 1,
+                          .priority = nx::task_priority::Background},
+                         reader(), decoder()));
+  }
+  mounted.add("/near", "near");
+  const nx::vfs::AssetLoadHandle near = pipeline.request(
+      {.key = "/near", .generation = 1, .priority = nx::task_priority::Normal},
+      reader(), decoder());
+  pipeline.set_limits(1, 0);
+  pipeline.pump();
+  CHECK(pipeline.stage(near) == nx::vfs::AssetPipelineStage::Acquiring);
+  CHECK(pipeline.statistics().priority_promotions == 0u);
+
+  REQUIRE(pipeline.wait(near) == nx::vfs::AssetPipelineStage::WaitingToPrepare);
+  CHECK(pipeline.stage(waiting[0]) != nx::vfs::AssetPipelineStage::Queued);
+  // However many a fast disk has let start, they started in order.
+  for (usize i = 1; i < waiting.size(); ++i)
+    if (pipeline.stage(waiting[i]) != nx::vfs::AssetPipelineStage::Queued)
+      CHECK(pipeline.stage(waiting[i - 1]) !=
+            nx::vfs::AssetPipelineStage::Queued);
+  CHECK(pipeline.release(near));
+  for (const nx::vfs::AssetLoadHandle handle : waiting)
+    CHECK(pipeline.release(handle));
   pipeline.shutdown();
 }
 

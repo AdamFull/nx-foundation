@@ -272,6 +272,16 @@ TEST_CASE("net: a udp datagram crosses and names its sender") {
   CHECK(from == a.local());
 }
 
+TEST_CASE("net: only udp sockets that share a port may bind the same one") {
+  net::UdpSocket first;
+  REQUIRE(first.bind(net::Endpoint::loopback(net::Family::V4, 0),
+                     {.shared = true}));
+  net::UdpSocket alone;
+  CHECK_FALSE(alone.bind(first.local()));
+  net::UdpSocket second;
+  CHECK(second.bind(first.local(), {.shared = true}));
+}
+
 TEST_CASE("net: a udp receive with nothing waiting is 0") {
   net::UdpSocket s;
   REQUIRE(s.bind(net::Endpoint::loopback(net::Family::V4, 0)));

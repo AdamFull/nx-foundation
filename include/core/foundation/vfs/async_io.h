@@ -8,6 +8,7 @@
 #include "core/foundation/vfs/vfs.h"
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <type_traits>
 #include <utility>
@@ -58,6 +59,19 @@ struct AsyncIoConfig {
   /// Prefer the platform kernel backend for host-backed files. Archive,
   /// memory, and custom devices run on blocking-service threads instead.
   bool enable_native_backend = true;
+};
+
+/// Storage slower than what is really there; see
+/// AsyncIoService::emulate_storage.
+struct StorageSpeed {
+  /// Zero: as fast as the storage is.
+  u64 bytes_per_second = 0;
+  /// Added to every read.
+  std::chrono::microseconds latency{0};
+
+  /// From the figures people give; anything not above zero is no limit.
+  [[nodiscard]] static StorageSpeed of(f64 megabytes_per_second,
+                                       f64 latency_ms) noexcept;
 };
 
 struct AsyncIoRequest {
@@ -273,6 +287,13 @@ public:
 
   [[nodiscard]] AsyncIoStatistics statistics() const noexcept;
 
+  /// Reads as if from storage of @p speed, to see on a fast machine how
+  /// loading looks on a slow one. The reads share the one speed and none
+  /// goes to the native backend meanwhile; a StorageSpeed{} ends it. From any
+  /// thread, for reads started after it.
+  void emulate_storage(const StorageSpeed &speed) noexcept;
+  [[nodiscard]] StorageSpeed emulated_storage() const noexcept;
+
   /// Cancels native requests and service-owned waits, then drains all submitted
   /// operations. Custom fallback operations remain cooperatively cancellable.
   /// No request submission may race with shutdown or destruction.
@@ -361,6 +382,13 @@ private:
                                   const cancellation_token &cancellation);
   void release_bytes(u64 bytes) noexcept;
   void throw_if_stopping() const;
+  /// Whether reads may go to the native backend.
+  [[nodiscard]] bool reads_natively() const noexcept {
+    return m_native != nullptr && !m_slowed.load(std::memory_order_acquire);
+  }
+  /// Holds a finished read of @p bytes back until storage of the emulated
+  /// speed would have given it, or it is cancelled.
+  void hold_back(u64 bytes, const cancellation_token &cancellation) noexcept;
   void enqueue_fallback(task_priority priority, nx::detail::task_fn job);
   void release_admission() noexcept;
   void reacquire_admission();
@@ -385,6 +413,10 @@ private:
   /// Requests waiting for bytes; woken whenever bytes are released.
   nx::vector<BudgetWaiter *> m_budget_waiters;
   std::atomic<bool> m_stopping{false};
+  std::atomic<bool> m_slowed{false};
+  mutable nx::mutex m_speed_lock;
+  StorageSpeed m_speed;
+  std::chrono::steady_clock::time_point m_storage_free{};
   const u64 m_byte_limit = 0;
   u64 m_bytes_in_flight = 0;
   std::atomic<u64> m_visible_bytes_in_flight{0};

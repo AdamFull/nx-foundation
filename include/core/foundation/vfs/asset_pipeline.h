@@ -289,9 +289,10 @@ public:
     entry.stage = AssetPipelineStage::Queued;
     entry.interests = 1;
     entry.queued_at = m_pump_serial;
+    entry.sequence = m_next_sequence++;
     const AssetLoadHandle handle = m_entries.insert(std::move(entry));
     m_current.insert_or_assign(nx::string(request.key), handle);
-    pump();
+    start_acquisitions();
     return handle;
   }
 
@@ -327,14 +328,12 @@ public:
   }
 
   /// Advances completed worker stages and starts the highest-priority work
-  /// allowed by the current limits and dependency fences.
+  /// allowed by the current limits and dependency fences, the first asked for
+  /// first. Only this ages what is queued: a request, a publication or a wait
+  /// moves work on without it, so a burst of them keeps its priorities.
   void pump() {
     ++m_pump_serial;
-    finish_acquisitions();
-    finish_preparations();
-    start_acquisitions();
-    start_preparations();
-    retire_unowned();
+    advance();
   }
 
   /// Waits for worker stages only. Publication still belongs to the caller.
@@ -342,7 +341,7 @@ public:
   /// dependencies must be progressed by their owning thread.
   [[nodiscard]] AssetPipelineStage wait(const AssetLoadHandle handle) {
     for (;;) {
-      pump();
+      advance();
       Entry *const wanted = m_entries.try_get(handle);
       if (wanted == nullptr || !worker_pending(wanted->stage))
         return wanted != nullptr ? wanted->stage : AssetPipelineStage::None;
@@ -372,7 +371,7 @@ public:
   template <typename PublishFn>
   [[nodiscard]] bool publish(const AssetLoadHandle handle,
                              PublishFn &&publisher) {
-    pump();
+    advance();
     Entry *entry = m_entries.try_get(handle);
     if (entry == nullptr ||
         entry->stage != AssetPipelineStage::ReadyToPublish ||
@@ -551,10 +550,19 @@ private:
     u64 acquired_bytes = 0;
     u64 prepared_bytes = 0;
     u64 queued_at = 0;
+    u64 sequence = 0;
     bool promoted = false;
   };
 
   enum class DependencyState : u8 { Pending, Ready, Failed };
+
+  void advance() {
+    finish_acquisitions();
+    finish_preparations();
+    start_acquisitions();
+    start_preparations();
+    retire_unowned();
+  }
 
   [[nodiscard]] static bool terminal(const AssetPipelineStage stage) noexcept {
     return stage == AssetPipelineStage::Published ||
@@ -617,7 +625,7 @@ private:
     const task_priority selected_priority = aged_priority(selected);
     return candidate_priority > selected_priority ||
            (candidate_priority == selected_priority &&
-            candidate.queued_at < selected.queued_at);
+            candidate.sequence < selected.sequence);
   }
 
   static void update_peak(u64 &peak, const u64 value) noexcept {
@@ -929,6 +937,7 @@ private:
   u64 m_acquired_limit = ~u64{0};
   u64 m_prepared_limit = ~u64{0};
   u64 m_pump_serial = 0;
+  u64 m_next_sequence = 0;
   u64 m_aging_interval = 120;
   u64 m_coalesced_requests = 0;
   u64 m_superseded_generations = 0;
