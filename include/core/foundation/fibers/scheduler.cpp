@@ -289,13 +289,15 @@ counter::~counter() noexcept {
 
 void counter::decrement() noexcept {
   m_decrementing.fetch_add(1, std::memory_order_seq_cst);
-  const u32 previous = m_value.fetch_sub(1, std::memory_order_seq_cst);
+  [[maybe_unused]] const u32 previous =
+      m_value.fetch_sub(1, std::memory_order_seq_cst);
   NX_ASSERT(previous > 0, "a counter was decremented below zero");
-  const u32 value = previous - 1;
   if (m_waiters.load(std::memory_order_seq_cst) != 0) {
     Fiber *woken = nullptr;
     {
       scoped_lock guard(m_lock);
+      // Not previous - 1: more may have been counted before a waiter parked.
+      const u32 value = m_value.load(std::memory_order_seq_cst);
       Fiber **link = &m_parked;
       while (Fiber *fiber = *link) {
         if (value <= fiber->target) {

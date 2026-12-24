@@ -382,6 +382,91 @@ TEST_CASE("fiber scheduler: a wake racing the suspension is neither lost nor "
     CHECK(waiter.finished == ROUNDS);
 }
 
+TEST_CASE("fiber scheduler: a wait outlasts work added after its counter "
+          "first ran out") {
+  constexpr u32 PAIRS = 24;
+  constexpr auto DURATION = 1500ms;
+
+  // The first decrement brings the counter to zero and may be held up there
+  // while the waiter counts more work on it and parks. More threads than
+  // cores, so that it is.
+  struct Pair {
+    nx::fiber::counter counter{0};
+    std::atomic<u32> turn{0};
+    std::atomic<u32> finished{0};
+    std::atomic<bool> stop{false};
+    u32 early = 0;
+  };
+  std::vector<Pair> pairs(PAIRS);
+  nx::fiber::scheduler scheduler({.worker_count = PAIRS / 2});
+
+  std::vector<nx::thread> threads;
+  for (Pair &pair : pairs)
+    threads.emplace_back([&pair] {
+      for (u32 seen = 0;;) {
+        while (pair.turn.load(std::memory_order_acquire) == seen) {
+          if (pair.stop.load(std::memory_order_acquire))
+            return;
+          nx::this_thread::yield();
+        }
+        ++seen;
+        pair.counter.decrement();
+      }
+    });
+
+  const auto until = std::chrono::steady_clock::now() + DURATION;
+  std::vector<nx::fiber::job> jobs;
+  struct Waiter {
+    Pair *pair;
+    nx::fiber::scheduler *scheduler;
+    std::chrono::steady_clock::time_point until;
+  };
+  std::vector<Waiter> waiters;
+  waiters.reserve(PAIRS);
+  for (Pair &pair : pairs)
+    waiters.push_back({&pair, &scheduler, until});
+  for (Waiter &waiter : waiters)
+    jobs.push_back({[](void *arg) {
+                      const Waiter &self = *static_cast<Waiter *>(arg);
+                      Pair &pair = *self.pair;
+                      auto late = [&pair] {
+                        nx::this_thread::yield();
+                        pair.finished.fetch_add(1);
+                      };
+                      const nx::fiber::job last = job_of(late);
+                      for (u32 round = 1;
+                           std::chrono::steady_clock::now() < self.until;
+                           ++round) {
+                        pair.counter.add(1);
+                        pair.turn.store(round, std::memory_order_release);
+                        while (pair.counter.value() != 0)
+                          nx::this_thread::yield();
+                        self.scheduler->run({&last, 1}, &pair.counter);
+                        nx::fiber::wait(pair.counter);
+                        if (pair.finished.load() != round) {
+                          ++pair.early;
+                          nx::fiber::wait(pair.counter);
+                        }
+                      }
+                    },
+                    &waiter});
+  nx::fiber::counter done;
+  scheduler.run(jobs, &done);
+  scheduler.wait(done);
+  for (Pair &pair : pairs)
+    pair.stop.store(true, std::memory_order_release);
+  for (nx::thread &thread : threads)
+    thread.join();
+  u32 early = 0;
+  u32 rounds = 0;
+  for (const Pair &pair : pairs) {
+    early += pair.early;
+    rounds += pair.finished.load();
+  }
+  CHECK(rounds > PAIRS);
+  CHECK(early == 0);
+}
+
 TEST_CASE("fiber scheduler: schedulers without a main thread coexist beside "
           "one with") {
   nx::fiber::scheduler main_scheduler({.worker_count = 1});
