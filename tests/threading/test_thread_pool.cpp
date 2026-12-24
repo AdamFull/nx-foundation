@@ -1277,6 +1277,36 @@ TEST_CASE("thread_pool: run_on_main from another thread waits for pump_main") {
   CHECK(inside.load() == main_id);
 }
 
+TEST_CASE("thread_pool: work for the main thread gives notice of itself") {
+  nx::thread_pool pool({.thread_count = 1, .adopt_main_thread = true});
+  std::atomic<u32> notices{0};
+  pool.set_main_notice(
+      [](void *user) noexcept {
+        static_cast<std::atomic<u32> *>(user)->fetch_add(1);
+      },
+      &notices);
+  std::atomic<bool> ran{false};
+  const auto ask = [&] {
+    ran = false;
+    pool.submit(nx::task_priority::Normal,
+                [&] { pool.run_on_main([&] { ran = true; }); });
+  };
+  ask();
+  while (notices.load() == 0)
+    nx::this_thread::yield();
+  CHECK_FALSE(ran.load());
+  while (!ran.load())
+    pool.pump_main(0ns);
+  pool.wait_idle();
+
+  pool.set_main_notice(nullptr);
+  const u32 before = notices.load();
+  ask();
+  pool.wait_idle();
+  CHECK(ran.load());
+  CHECK(notices.load() == before);
+}
+
 TEST_CASE("thread_pool: run_on_main runs in place without a main thread") {
   nx::thread_pool pool(small_config());
   CHECK_FALSE(pool.has_main_thread());

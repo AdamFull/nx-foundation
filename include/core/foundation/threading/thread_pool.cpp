@@ -345,6 +345,11 @@ void thread_pool::pump_main(const std::chrono::nanoseconds budget) {
   m_scheduler->pump_main(budget);
 }
 
+void thread_pool::set_main_notice(void (*const fn)(void *) noexcept,
+                                  void *const user) noexcept {
+  m_scheduler->set_main_notice(fn, user);
+}
+
 void thread_pool::run_low(const fiber::job job,
                           fiber::counter &counter) noexcept {
   m_scheduler->run({&job, 1}, &counter, fiber::priority::Low);

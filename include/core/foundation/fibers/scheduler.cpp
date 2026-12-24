@@ -205,6 +205,8 @@ struct SchedulerState {
   std::atomic<u32> keeper{0};
   thread_parker main_parker;
   std::atomic<u32> main_sleeping{0};
+  std::atomic<void (*)(void *) noexcept> main_notice{nullptr};
+  std::atomic<void *> main_notice_user{nullptr};
   std::atomic<u32> blocking_epoch{0};
   std::atomic<u32> blocking_sleepers{0};
   std::atomic<u32> live_jobs{0};
@@ -821,6 +823,8 @@ void SchedulerState::wake_main() noexcept {
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (main_sleeping.load(std::memory_order_seq_cst) != 0)
     main_parker.unpark();
+  if (auto *const notice = main_notice.load(std::memory_order_acquire))
+    notice(main_notice_user.load(std::memory_order_relaxed));
 }
 
 void SchedulerState::park_main(const function_ref<bool()> done,
@@ -1314,6 +1318,13 @@ void scheduler::pump_main(const std::chrono::nanoseconds budget) {
                 main->current == &main->thread_fiber,
             "pump_main belongs to the main thread outside any job");
   (void)state.serve_main([] { return false; }, clock::now() + budget);
+}
+
+void scheduler::set_main_notice(void (*const fn)(void *) noexcept,
+                                void *const user) noexcept {
+  m_state->main_notice.store(nullptr, std::memory_order_release);
+  m_state->main_notice_user.store(user, std::memory_order_relaxed);
+  m_state->main_notice.store(fn, std::memory_order_release);
 }
 
 namespace {

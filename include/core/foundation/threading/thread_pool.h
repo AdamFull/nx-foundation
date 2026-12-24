@@ -442,6 +442,9 @@ public:
   /// On the main thread outside any task: runs main-thread work until none
   /// is left and @p budget has passed.
   void pump_main(std::chrono::nanoseconds budget);
+  /// scheduler::set_main_notice for run_on_main() work.
+  void set_main_notice(void (*fn)(void *user) noexcept,
+                       void *user = nullptr) noexcept;
 
   [[nodiscard]] thread_pool_statistics statistics() const noexcept;
   /// Reset is only valid while the pool is idle.

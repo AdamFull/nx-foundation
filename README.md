@@ -179,7 +179,9 @@ free `swap` and `nx::erase_if`; the ordered ones compare with `<=>`.
   reaches `config::blocking_threads` (default 2) service threads.
 - With `config::adopt_main_thread` the constructing thread is the main
   thread: `run_on_main(fn)` runs there in `pump_main(budget)` or while it
-  waits. `worker_os_ids` names the workers for OS services.
+  waits. `set_main_notice(fn, user)` is called whenever such work arrives, for
+  a main thread that is inside another library's loop. `worker_os_ids` names
+  the workers for OS services.
 
 ## Fibers
 

@@ -173,6 +173,11 @@ public:
 
   /// Runs main-affine work until none is left and `budget` has passed.
   void pump_main(std::chrono::nanoseconds budget);
+  /// Calls `fn` whenever work is queued for the main thread, on the thread
+  /// that queued it, for a main thread that waits in a loop of the system's.
+  /// Null stops it; `user` must outlive the calls under way.
+  void set_main_notice(void (*fn)(void *user) noexcept,
+                       void *user = nullptr) noexcept;
 
   [[nodiscard]] bool on_main_thread() const noexcept;
   [[nodiscard]] bool on_worker_thread() const noexcept;
