@@ -348,6 +348,14 @@ the VFS (`VfsSourceReader`) or inside an async I/O request
 asset policy allows, the authored one; a path that names the bundle itself
 never falls back. `describe` words its typed error for a log.
 
+### Watching files
+
+An owner that polls many files for changes asks `FileScan` (`vfs/file_scan.h`)
+instead of `vfs::stat`: `stat` answers with what the last scan found, and
+`start`, once a poll, looks again on an I/O worker at every path the poll
+asked for. `changed_source` picks a source's cooked or authored file and
+answers only when it is not the one already read.
+
 ## Serialization
 
 ### JSON
