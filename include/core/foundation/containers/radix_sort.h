@@ -4,9 +4,11 @@
 #include "core/foundation/core/time.h"
 #include "core/foundation/threading/thread_pool.h"
 
+#include <algorithm>
 #include <chrono>
 #include <concepts>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <span>
 #include <type_traits>
@@ -185,11 +187,13 @@ public:
     static_assert(radix_key<Key>);
     nx::vector<Key> keys(N), ks(N);
     nx::vector<u32> vals(N), vs(N);
+    nx::vector<Key> unsorted(N);
+    for (usize i = 0; i < N; ++i)
+      unsorted[i] = key_gen(i);
     const auto fill = [&](const usize n) {
-      for (usize i = 0; i < n; ++i) {
-        keys[i] = key_gen(i);
+      std::memcpy(keys.data(), unsorted.data(), n * sizeof(Key));
+      for (usize i = 0; i < n; ++i)
         vals[i] = nx::cast<u32>(i);
-      }
     };
     const auto best_us = [&](const usize n, bool parallel) {
       double best = 1e30;
@@ -215,13 +219,11 @@ public:
       return best;
     };
 
-    usize cross = MAX_CROSSOVER;
-    for (usize n : probes) {
-      if (best_us(n, true) < 0.9 * best_us(n, false)) {
-        cross = n;
-        break;
-      }
-    }
+    const usize *const first = std::partition_point(
+        std::begin(probes), std::end(probes), [&](const usize n) {
+          return best_us(n, true) >= 0.9 * best_us(n, false);
+        });
+    const usize cross = first != std::end(probes) ? *first : MAX_CROSSOVER;
     m_crossover = nx::min(nx::max(cross, MIN_CROSSOVER), MAX_CROSSOVER);
   }
 
