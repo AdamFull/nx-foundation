@@ -96,6 +96,10 @@ u64 id() noexcept;
 
 void yield() noexcept;
 
+/// Tells the core this thread is spinning, and keeps the thread on it: yield()
+/// gives the core to any other ready thread, for a whole scheduler quantum.
+inline void relax() noexcept { nx::detail::cpu_relax(); }
+
 /// Sleeps for at least @p d (granularity is ~1ms on Windows).
 void sleep_for(std::chrono::nanoseconds d) noexcept;
 
