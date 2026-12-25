@@ -6,12 +6,10 @@
 
 namespace nx {
 
-/// A slot_map the render and main threads share: the render thread reads
-/// resources (barriers, upload recording, present) while the main thread
-/// creates and evicts them, too rare a access pattern to be worth a
-/// lock-free design but frequent enough to race a plain slot_map - an
-/// insert reallocating or an erase swap-popping the dense vector while a
-/// try_get on another thread reads it.
+/// A slot_map two threads share: one reads through try_get while the other
+/// inserts and erases, too rare an access pattern to be worth a lock-free
+/// design but enough to race a plain slot_map - an insert reallocating or an
+/// erase swap-popping the dense vector under a try_get.
 ///
 /// A bare mutex around slot_map<T> is NOT enough: try_get returns a T* the
 /// caller goes on using well after the lock is released, and a concurrent

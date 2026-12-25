@@ -5,12 +5,12 @@ The bottom layer of the engine: a C++20 standard-library replacement in the
 allocation-aware, exception-light designs.
 
 Foundation builds as a static library (`nx_foundation`, alias
-`nx::foundation`). Containers, strings, math, ECS and most of SIMD are
+`nx::foundation`). Containers, math, ECS and most of strings and SIMD are
 header-only; `core`, `fibers` (with per-ABI assembly), `threading`,
 `platform`, `vfs` (with one native async-I/O backend per OS), `diagnostics`,
-`serialization`, `reflection` and `simd/gemm` are compiled. Sources sit beside
-their headers under `include/core/foundation/`; `include/` is the include
-root:
+`serialization`, `reflection`, `strings/id_string` and `simd/gemm` are
+compiled. Sources sit beside their headers under `include/core/foundation/`;
+`include/` is the include root:
 
 ```cpp
 #include "core/foundation/core/foundation.h"
@@ -114,7 +114,7 @@ mimalloc-backed `nx::Allocator` and `nx::vector` (`std::vector` over it).
 | `nx::fixed_vector` | `containers/fixed_vector.h` | Compile-time capacity, no heap. Like C++26 `inplace_vector`, growing past `N` throws `std::bad_alloc` in every build; `try_push_back`/`try_emplace_back` return null, `full()` says when. |
 | `nx::small_vector` | `containers/small_vector.h` | Its first `N` elements inline, the rest on the heap. |
 | `nx::flat_map` | `containers/flat_map.h` | Ordered, over sorted arrays: binary-search lookups, linear inserts; for maps built once and read. Like `std::flat_map`, no `get_allocator`. |
-| `nx::hash_map` / `nx::hash_set` | `containers/hash_map.h`, `hash_set.h` | One SwissTable-style table with SIMD probing (`raw_hash_table.h`): the general map, and the set (const iterators). `nx::string_set` looks up by `string_view`. |
+| `nx::hash_map` / `nx::hash_set` | `containers/hash_map.h`, `hash_set.h`, `string_set.h` | One SwissTable-style table with SIMD probing (`raw_hash_table.h`): the general map, and the set (const iterators). `nx::string_set` looks up by `string_view`. |
 | `nx::map` / `nx::set` | `containers/map.h` | Ordered, on a B-tree of 512-byte nodes, with bounds: for keys with no hash, key-order iteration, or entries that come and go. Insert and erase invalidate every iterator and reference, and keys and values must move without throwing. |
 | `nx::slot_map` | `containers/slot_map.h` | A handle-keyed pool kept dense. Handles survive moves; addresses do not. |
 | `nx::stable_pool` | `containers/stable_pool.h` | A handle-keyed pool whose addresses stay valid until erased. |
@@ -149,7 +149,7 @@ free `swap` and `nx::erase_if`; the ordered ones compare with `<=>`.
 
 | Type | Header | Use it for |
 | --- | --- | --- |
-| `nx::thread` | `threading/thread.h` | An OS thread with name, stack size, affinity and priority; joins on destruction. `nx::this_thread`: id, kernel `os_id`, yield, sleep, name, affinity, priority. |
+| `nx::thread` | `threading/thread.h` | An OS thread with name, stack size, affinity and priority; joins on destruction. `nx::this_thread`: id, kernel `os_id`, yield, `relax` (a spin that keeps the core), sleep, name, affinity, priority. |
 | `nx::thread_parker` | `threading/thread.h` | Parks one thread until `unpark()` or a deadline kept well under a millisecond (a Windows futex timeout rounds to the ~15.6 ms tick). An early `unpark()` is not lost. |
 | `nx::cpu` | `threading/thread.h` | Core counts, SMT, hybrid P/E classes, caches, NUMA nodes. |
 | `nx::serial_queue` | `threading/serial_queue.h` | Tasks that must not overlap or reorder run on a `thread_pool` one at a time, in order, with no thread of its own; one that throws is logged. Bounded (`post` refuses past capacity unless told otherwise); `blocking` runs tasks through `run_blocking`; `flush` suspends a fiber, not its worker. |
@@ -173,8 +173,9 @@ free `swap` and `nx::erase_if`; the ordered ones compare with `<=>`.
 - `task_group`, `parallel_for`, `parallel_region` (a team meeting at a
   `fiber::barrier`, so it may start inside a task; both rethrow the first
   exception once the rest finish), cancellable futures with continuations,
-  `when_all`/`when_any`, opt-in statistics. `completion_source<T>` completes
-  a `future<T>`.
+  `when_all`/`when_any`, statistics (`config::collect_statistics`, on by
+  default only in debug builds). `completion_source<T>` completes a
+  `future<T>`.
 - A waiting task suspends its fiber, freeing the worker. `run_blocking`
   reaches `config::blocking_threads` (default 2) service threads.
 - With `config::adopt_main_thread` the constructing thread is the main
@@ -228,7 +229,7 @@ does both.
 | `nx::vmem` | `platform/os.h` | Reserve/commit/protect and page-size queries. |
 | `nx::os` | `platform/os.h` | Resident and peak memory (`mem_get_stats`), `ticks_ns`/`ticks_ms`, seconds since 1970 on the user's clock (`local_time`), `system_ram_mb`, `region` (two ISO 3166 letters: the Windows geo setting, Android locale property, Apple locale, `LC_ALL`/`LC_MESSAGES`/`LANG`; `region_of_locale`), and `random_bytes` from the OS's secure generator (BCrypt, `arc4random_buf`, `/dev/urandom`). |
 | `nx::os::shared_library` | `platform/shared_library.h` | `open(path)` (failing with the loader's text), `symbol`, `close`; `decorate(stem)` makes the platform file name, `supported()`. |
-| `nx::process` | `platform/process.h` | Runs a child (Windows, Linux, macOS) with no input, stdout and stderr captured together up to a limit (the rest is dropped), a chosen environment, and a timeout that kills it and its children (job object; process group). It blocks: call it from `run_blocking`. `quote_argument` for Windows command lines. |
+| `nx::process` | `platform/process.h` | Runs a child (Windows, Linux, macOS) with no input, stdout and stderr captured together up to a limit (64 KiB by default, the rest is dropped), a chosen environment, and a timeout (30 s by default) that kills it and its children (job object; process group). It blocks: call it from `run_blocking`. `quote_argument` for Windows command lines. |
 | `nx::net` | `platform/socket.h` | Transport only: framing, limits and authentication are the caller's. `Endpoint` is plain V4/V6 data (`parse` takes numeric text, `[::1]:80`). `resolve(host, port)` blocks, returning up to four in a `small_vector` or a `ResolveError`. `Connection` reads and writes without blocking (0 nothing waiting, -1 peer gone); `connect(Endpoint)` blocks for the connect; `connect(port)` and `Listener::listen(port)` use loopback. `UdpSocket::send_to` is all-or-nothing; `recv_from` truncates an oversized datagram on every platform. |
 | `nx::NativeWindowHandle` | `platform/native_window.h` | `{kind, window, display}`, `NativeWindowKind` `Win32`, `Xlib`, `Wayland`, `Cocoa`, `Android`, `UIKit`: the window a graphics backend presents to. |
 | `nx::android::JniScope` | `platform/android_jni.h` | Android only. Borrows the thread's `JNIEnv`, attaching if needed and detaching only if it did; clears a pending Java exception. Asserts it is not on a fiber, as Java fails on fiber stacks; `run_java(pool, vm, fn)` hops to the pool's main thread from one. Also null-safe class and method lookup, string and array conversions. |
@@ -255,8 +256,9 @@ paths.
   archive in RAM.
 - `file_generation(path)` / `files_generation(paths)`: one hot-reload
   generation from path and metadata for every subsystem.
-- `resolve_beside(file, reference)`: a referenced path made absolute; a
-  relative one stays in the file's folder (no empty, `.` or `..` parts).
+- `resolve_beside(file, reference)`: a referenced path made absolute. An
+  absolute one is returned as given; a relative one stays in the file's
+  folder, and one with an empty, `.` or `..` part gives `nullopt`.
 - `in_user_data(path)`: whether a canonical path lies in `USER_DATA_ROOT`
   (`/data`) or `LEGACY_DATA_ROOT` (`/legacy-data`), in any case, the user's
   folders on every platform. Their files are the user's to change, so code
@@ -320,6 +322,8 @@ cancellation and a byte budget.
   yet started; shutdown finishes those asked before it.
 - `statistics()`: backend, bytes in flight, native against fallback reads,
   requests and their peak against the limit, Busy refusals.
+- `emulate_storage(speed)` slows later reads to a given throughput and
+  latency, to see loading on slow storage; `StorageSpeed{}` ends it.
 
 ### Staged asset pipeline
 

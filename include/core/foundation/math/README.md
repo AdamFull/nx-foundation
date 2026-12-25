@@ -20,7 +20,7 @@ using namespace nx::math;
 
 float4x4 view_proj = mul(perspective_rh_zo(radians(60.f), aspect, 0.1f, 100.f),
                          look_at_rh(eye, target, float3(0.f, 1.f, 0.f)));
-float3 p = transform_point(view_proj, float3(1.f, 2.f, 3.f));
+float4 clip = mul(view_proj, float4(1.f, 2.f, 3.f, 1.f));
 ```
 
 Code writes the global type names (`float3`) and qualifies functions as
@@ -42,7 +42,7 @@ builds and compile times gain more.
   and `mul(a, b)`, `*` is per component. Where glm and Slang read the same
   code differently there is nothing to call, so code ported from either
   fails to compile instead of changing meaning: no `m[i]` (use `m.row(r)` or
-  `m.columns[c]`), no matrix `operator*`, no scalar or vector matrix
+  `m.columns[c]`), `*` on a matrix only by a scalar, no scalar or vector matrix
   constructors (use `from_rows`, `from_columns`, `identity`), no
   four-scalar `quat` constructor (glm's takes w first; use `quat(xyz, w)`).
 - `==` compares whole values; `less`, `equal` and the others compare
