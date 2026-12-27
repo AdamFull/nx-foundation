@@ -2,6 +2,7 @@
 
 #include "core/foundation/fibers/scheduler.h"
 #include "core/foundation/fibers/sync.h"
+#include "core/foundation/fibers/wait.h"
 #include "core/foundation/threading/thread.h"
 
 #include <algorithm>
@@ -456,6 +457,42 @@ TEST_CASE("fiber sync: cond_var waits on a unique_lock off the scheduler") {
   nx::unique_lock<nx::fiber::mutex> lock(m);
   CHECK_FALSE(cv.wait_for(lock, 1ms, [] { return false; }));
   CHECK(lock.owns_lock());
+}
+
+TEST_CASE("fiber sync: a waiter's record is not read once it is woken") {
+  namespace internal = nx::fiber::internal;
+  constexpr u32 ROUNDS = 200000;
+  alignas(8) u64 named = 0;
+  auto *const fiber = reinterpret_cast<nx::fiber::Fiber *>(&named);
+  internal::Waiter waiter;
+  std::atomic<u32> armed{0};
+  std::atomic<u32> reused{0};
+
+  nx::thread returning([&] {
+    for (u32 round = 1; round <= ROUNDS; ++round) {
+      while (armed.load(std::memory_order_acquire) != round) {
+      }
+      while (waiter.state.load(std::memory_order_acquire) !=
+             internal::Waiter::WOKEN) {
+      }
+      waiter.fiber = nullptr;
+      reused.store(round, std::memory_order_release);
+    }
+  });
+
+  u32 wrong = 0;
+  for (u32 round = 1; round <= ROUNDS; ++round) {
+    internal::WaitList list;
+    waiter.fiber = fiber;
+    waiter.state.store(internal::Waiter::WAITING, std::memory_order_relaxed);
+    list.push(&waiter);
+    armed.store(round, std::memory_order_release);
+    wrong += internal::claim(list).fiber != fiber;
+    while (reused.load(std::memory_order_acquire) != round) {
+    }
+  }
+  returning.join();
+  CHECK(wrong == 0);
 }
 
 TEST_CASE("fiber sync: a waiter may destroy what woke it") {

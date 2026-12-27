@@ -1173,10 +1173,12 @@ Claimed claim(WaitList &list) noexcept {
     if (!list.head)
       list.tail = nullptr;
     waiter->next = nullptr;
+    // Read first: a thread's record dies as soon as it sees WOKEN.
+    const Claimed claimed{waiter->fiber, &waiter->state};
     u32 waiting = Waiter::WAITING;
     if (waiter->state.compare_exchange_strong(waiting, Waiter::WOKEN,
                                               std::memory_order_acq_rel))
-      return Claimed{waiter->fiber, &waiter->state};
+      return claimed;
   }
   return {};
 }
