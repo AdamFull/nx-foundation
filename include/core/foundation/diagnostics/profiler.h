@@ -146,7 +146,7 @@ void announce_to_profiler() noexcept;
 #define NX_PROFILE_FIBER_ENTER(name) ((void)(name))
 #define NX_PROFILE_FIBER_LEAVE() ((void)0)
 #endif
-#define NX_PROFILE_PLOT(name, value) TracyPlot(name, value)
+#define NX_PROFILE_PLOT(name, value) TracyPlot(name, static_cast<f64>(value))
 #define NX_PROFILE_MESSAGE(text) TracyMessageL(text)
 #define NX_PROFILE_ALLOC(ptr, size) TracyAlloc(ptr, size)
 #define NX_PROFILE_FREE(ptr) TracyFree(ptr)
