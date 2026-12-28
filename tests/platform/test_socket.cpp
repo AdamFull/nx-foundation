@@ -50,6 +50,34 @@ TEST_CASE("net: a listener takes the port the OS gave it") {
   CHECK(listener.port() == 0u);
 }
 
+TEST_CASE("net: wait answers when a socket has something to do") {
+  net::Listener listener;
+  REQUIRE(listener.listen(0));
+  const net::Interest calls[] = {net::Interest::accept(listener)};
+  CHECK_FALSE(net::wait(calls, 0));
+
+  net::Connection near_end = net::Connection::connect(listener.port());
+  REQUIRE(near_end.open());
+  CHECK(net::wait(calls, 2000));
+  net::Connection far_end = accept_soon(listener);
+  REQUIRE(far_end.open());
+
+  const net::Interest reads[] = {net::Interest::in(far_end, true, false)};
+  CHECK_FALSE(net::wait(reads, 10));
+  const net::Interest writes[] = {net::Interest::accept(listener),
+                                  net::Interest::in(far_end, false, true)};
+  CHECK(net::wait(writes, 2000));
+
+  REQUIRE(near_end.write({"x", 1}) == 1);
+  CHECK(net::wait(reads, 2000));
+  CHECK(read_soon(far_end, 1) == "x");
+  CHECK_FALSE(net::wait(reads, 0));
+
+  near_end.close();
+  CHECK(net::wait(reads, 2000));
+  CHECK_FALSE(net::wait({}, 1));
+}
+
 TEST_CASE("net: accept does not block when nobody is calling") {
   net::Listener listener;
   REQUIRE(listener.listen(0));
@@ -98,6 +126,23 @@ TEST_CASE("net: a read with nothing waiting is 0, and a dead peer is -1") {
       nx::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   CHECK(last == -1);
+}
+
+TEST_CASE("net: an end that finished writing still reads") {
+  net::Listener listener;
+  REQUIRE(listener.listen(0));
+  net::Connection near_end = net::Connection::connect(listener.port());
+  net::Connection far_end = accept_soon(listener);
+  REQUIRE(far_end.open());
+
+  REQUIRE(far_end.write({"last", 4}) == 4);
+  far_end.finish_writing();
+  CHECK(read_soon(near_end, 5) == "last");
+  char byte = 0;
+  CHECK(near_end.read({&byte, 1}) == -1);
+
+  REQUIRE(near_end.write({"more", 4}) == 4);
+  CHECK(read_soon(far_end, 4) == "more");
 }
 
 TEST_CASE("net: writing to a peer that has gone reports, and does not signal") {
@@ -195,6 +240,22 @@ TEST_CASE("net: loopback and any endpoints hold the addresses they claim") {
   CHECK(lo == net::Endpoint::loopback(net::Family::V4, 53));
   CHECK_FALSE(lo == net::Endpoint::loopback(net::Family::V4, 54));
   CHECK_FALSE(lo == any);
+}
+
+TEST_CASE("net: an endpoint knows whether only this machine reaches it") {
+  const auto loopback = [](const nx::string_view text) {
+    const std::optional<net::Endpoint> at = net::Endpoint::parse(text);
+    REQUIRE(at.has_value());
+    return at->is_loopback();
+  };
+  CHECK(loopback("127.0.0.1:1"));
+  CHECK(loopback("127.8.0.9:1"));
+  CHECK(loopback("[::1]:1"));
+  CHECK_FALSE(loopback("0.0.0.0:1"));
+  CHECK_FALSE(loopback("192.168.0.127:1"));
+  CHECK_FALSE(loopback("[::]:1"));
+  CHECK_FALSE(loopback("[fe80::1]:1"));
+  CHECK_FALSE(net::Endpoint().is_loopback());
 }
 
 TEST_CASE("net: resolve turns a numeric address into an endpoint with the port") {

@@ -449,6 +449,11 @@ enum class file_type : u8 {
   return t != file_type::not_found && t != file_type::none;
 }
 
+/// Where @p path really is: absolute, '/'-separated, every link followed and,
+/// on Windows, each name as the disk spells it. Two answers may be compared
+/// with path::is_within. NotFound when nothing is there.
+[[nodiscard]] io_result<string> canonical(path_view path);
+
 struct file_stat {
   file_type type = file_type::none;
   u64 size = 0;

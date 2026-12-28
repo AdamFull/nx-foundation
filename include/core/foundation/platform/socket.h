@@ -35,6 +35,8 @@ public:
   void set_port(const u16 port) noexcept { m_port = port; }
   /// 4 bytes for V4, 16 for V6; empty when invalid.
   [[nodiscard]] std::span<const u8> address() const noexcept;
+  /// Whether only this machine can reach it.
+  [[nodiscard]] bool is_loopback() const noexcept;
   [[nodiscard]] nx::string to_string() const;
 
   friend bool operator==(const Endpoint &a, const Endpoint &b) noexcept;
@@ -85,9 +87,13 @@ public:
   /// Bytes written, which may be fewer than offered. -1 once the peer has
   /// gone.
   [[nodiscard]] isize write(std::span<const char> from);
+  /// Tells the peer nothing more comes; it can still be read. Closing with
+  /// bytes unread instead may lose the peer what was last written to it.
+  void finish_writing();
 
 private:
   friend class Listener;
+  friend class Interest;
   explicit Connection(u64 handle) noexcept : m_handle(handle) {}
 
   u64 m_handle = ~u64{0};
@@ -112,9 +118,38 @@ public:
   [[nodiscard]] Connection accept();
 
 private:
+  friend class Interest;
   u64 m_handle = ~u64{0};
   u16 m_port = 0;
 };
+
+/// What wait() watches one socket for. The socket must stay open meanwhile.
+class Interest {
+public:
+  /// A caller to accept.
+  [[nodiscard]] static Interest accept(const Listener &from) noexcept {
+    return Interest(from.m_handle, true, false);
+  }
+  /// Bytes to read, room to write, or either. A peer that has gone counts too,
+  /// whichever was asked for.
+  [[nodiscard]] static Interest in(const Connection &peer, const bool read,
+                                   const bool write) noexcept {
+    return Interest(peer.m_handle, read, write);
+  }
+
+private:
+  friend bool wait(std::span<const Interest>, u32);
+  Interest(const u64 handle, const bool read, const bool write) noexcept
+      : m_handle(handle), m_read(read), m_write(write) {}
+
+  u64 m_handle;
+  bool m_read;
+  bool m_write;
+};
+
+/// Blocks until one of @p interests is ready or @p timeout_ms has passed, and
+/// says whether one is. With none to watch it waits the time out.
+[[nodiscard]] bool wait(std::span<const Interest> interests, u32 timeout_ms);
 
 struct UdpOptions {
   /// May send to a broadcast address.

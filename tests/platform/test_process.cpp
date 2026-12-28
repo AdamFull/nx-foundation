@@ -2,6 +2,9 @@
 
 #include "core/foundation/platform/os.h"
 #include "core/foundation/platform/process.h"
+#include "core/foundation/threading/thread.h"
+
+#include <chrono>
 
 namespace process = nx::process;
 
@@ -61,6 +64,33 @@ TEST_CASE("process: one that runs too long is killed") {
 #endif
   REQUIRE(slow);
   CHECK(slow->timed_out);
+  CHECK(slow->exit_code == -1);
+  CHECK(nx::os::ticks_ms() - start < 5000);
+}
+
+TEST_CASE("process: one that is cancelled is killed") {
+  if (!process::supported())
+    return SKIP("no child processes on this platform");
+  nx::cancellation_source source;
+  nx::thread canceller([&] {
+    nx::this_thread::sleep_for(std::chrono::milliseconds(100));
+    source.request_stop();
+  });
+  const u64 start = nx::os::ticks_ms();
+#if NX_PLATFORM_WINDOWS
+  const nx::string_view program = "ping.exe";
+  const nx::string arguments[] = {nx::string("-n"), nx::string("30"),
+                                  nx::string("127.0.0.1")};
+#else
+  const nx::string_view program = "sleep";
+  const nx::string arguments[] = {nx::string("30")};
+#endif
+  const auto slow = process::run(
+      {.program = program, .arguments = arguments, .cancel = source.token()});
+  canceller.join();
+  REQUIRE(slow);
+  CHECK(slow->cancelled);
+  CHECK_FALSE(slow->timed_out);
   CHECK(slow->exit_code == -1);
   CHECK(nx::os::ticks_ms() - start < 5000);
 }

@@ -554,6 +554,36 @@ TEST_CASE("fs: status and symlink_status classify entries") {
   CHECK_FALSE(fs::exists(fs::path_view("")));
 }
 
+TEST_CASE("fs: canonical answers where a path really is") {
+  const temp_dir dir("canonical");
+  const nx::string file = dir.child("Deep.txt");
+  REQUIRE(fs::create_directories(fs::path_view(dir.child("sub"))).has_value());
+  REQUIRE(fs::file_write_text(fs::path_view(file), "x").has_value());
+
+  const auto root = fs::canonical(dir.view());
+  REQUIRE(root.has_value());
+  CHECK(fs::path::is_absolute(root->view()));
+  const auto direct = fs::canonical(fs::path_view(file));
+  REQUIRE(direct.has_value());
+  CHECK(*direct == fs::path::join(root->view(), "Deep.txt"));
+  const auto around =
+      fs::canonical(fs::path_view(dir.child("sub/../Deep.txt")));
+  REQUIRE(around.has_value());
+  CHECK(*around == *direct);
+
+  const auto missing = fs::canonical(fs::path_view(dir.child("nope")));
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().kind == fs::io_error::NotFound);
+
+#if NX_PLATFORM_POSIX
+  const nx::string link = dir.child("link");
+  REQUIRE(::symlink(file.c_str(), link.c_str()) == 0);
+  const auto through = fs::canonical(fs::path_view(link));
+  REQUIRE(through.has_value());
+  CHECK(*through == *direct);
+#endif
+}
+
 TEST_CASE("fs: directory_entries lists one level with types") {
   const temp_dir dir("list");
   REQUIRE(

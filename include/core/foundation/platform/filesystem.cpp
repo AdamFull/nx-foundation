@@ -5,6 +5,7 @@
 #include "core/foundation/platform/windows_path.h"
 #include "core/foundation/strings/format.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cwchar>
@@ -921,6 +922,48 @@ io_result<void> rename(const path_view from, const path_view to) {
 file_type status(const path_view path) { return status_w(path, true); }
 file_type symlink_status(const path_view path) { return status_w(path, false); }
 
+io_result<string> canonical(const path_view path) {
+  const wide_path wp(path);
+  if (!wp.ok)
+    return err(file_error{io_error::InvalidArgument, 0});
+  const handle_guard g{::CreateFileW(wp.ptr, 0, READ_SHARING, nullptr,
+                                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+                                     nullptr)};
+  if (g.get() == INVALID_HANDLE_VALUE)
+    return err(map_last_error(io_error::OpenFailed));
+  vector<wchar_t> final_path(MAX_PATH);
+  for (;;) {
+    const DWORD length = ::GetFinalPathNameByHandleW(
+        g.get(), final_path.data(), nx::cast<DWORD>(final_path.size()),
+        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (length == 0)
+      return err(map_last_error(io_error::Unknown));
+    const bool fits = length < final_path.size();
+    if (fits) {
+      final_path.resize(length);
+      break;
+    }
+    final_path.resize(nx::cast<usize>(length) + 1);
+  }
+  string full;
+  if (!append_wide_utf8(full, final_path.data(),
+                        nx::cast<i32>(final_path.size())))
+    return err(file_error{io_error::InvalidArgument, 0});
+  constexpr string_view SHARE = "\\\\?\\UNC\\";
+  constexpr string_view EXTENDED = "\\\\?\\";
+  string out;
+  string_view rest = full.view();
+  if (rest.starts_with(SHARE)) {
+    out = "//";
+    rest = rest.substr(SHARE.size());
+  } else if (rest.starts_with(EXTENDED)) {
+    rest = rest.substr(EXTENDED.size());
+  }
+  out.append(rest);
+  std::replace(out.begin(), out.end(), '\\', '/');
+  return out;
+}
+
 file_stat stat_file(const path_view path) {
   file_stat out;
   const wide_path wp(path);
@@ -1391,6 +1434,16 @@ file_type symlink_status(path_view path) {
   if (::lstat(cp.ptr, &st) != 0)
     return errno == ENOENT ? file_type::not_found : file_type::none;
   return type_from_mode(st.st_mode);
+}
+
+io_result<string> canonical(const path_view path) {
+  cpath cp(path);
+  char *const full = ::realpath(cp.ptr, nullptr);
+  if (full == nullptr)
+    return err(map_errno(io_error::Unknown));
+  string out(full);
+  ::free(full);
+  return out;
 }
 
 file_stat stat_file(path_view path) {

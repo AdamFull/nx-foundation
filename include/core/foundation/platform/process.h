@@ -3,6 +3,7 @@
 #include "core/foundation/core/foundation.h"
 #include "core/foundation/core/result.h"
 #include "core/foundation/strings/utf8_string.h"
+#include "core/foundation/threading/cancellation.h"
 
 #include <span>
 
@@ -21,6 +22,8 @@ struct Options {
   /// Output past this is read and dropped, so the child never blocks on a
   /// full pipe.
   usize output_limit = 64 * 1024;
+  /// Requested, it kills the child as the timeout does.
+  cancellation_token cancel;
 };
 
 struct Outcome {
@@ -29,6 +32,7 @@ struct Outcome {
   /// Standard output and error together, in the order they came.
   string output;
   bool timed_out = false;
+  bool cancelled = false;
   bool truncated = false;
 };
 

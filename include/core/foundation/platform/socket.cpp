@@ -2,8 +2,12 @@
 
 #include "core/foundation/diagnostics/log.h"
 #include "core/foundation/strings/format.h"
+#include "core/foundation/threading/thread.h"
 
+#include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <climits>
 #include <cstring>
 
 #if NX_HAS_WINDOWS_API
@@ -17,6 +21,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -181,6 +186,15 @@ Endpoint Endpoint::v6(const u8 (&addr)[16], const u16 port) noexcept {
   e.m_family = Family::V6;
   e.m_valid = true;
   return e;
+}
+
+bool Endpoint::is_loopback() const noexcept {
+  const std::span<const u8> bytes = address();
+  if (bytes.size() == 4)
+    return bytes[0] == 127;
+  return bytes.size() == 16 && bytes.back() == 1 &&
+         std::all_of(bytes.begin(), bytes.end() - 1,
+                     [](const u8 byte) { return byte == 0; });
 }
 
 Endpoint Endpoint::loopback(const Family family, const u16 port) noexcept {
@@ -376,7 +390,7 @@ namespace {
 [[nodiscard]] native accept_socket(native) { return cast(NONE); }
 #endif
 
-} // namespace
+}
 
 Connection Connection::connect(const u16 port) {
   if (!started())
@@ -425,6 +439,16 @@ bool Connection::open() const noexcept { return m_handle != NONE; }
 void Connection::close() {
   shut(m_handle);
   m_handle = NONE;
+}
+
+void Connection::finish_writing() {
+  if (m_handle == NONE)
+    return;
+#if NX_HAS_WINDOWS_API
+  (void)::shutdown(cast(m_handle), SD_SEND);
+#elif NX_PLATFORM_POSIX
+  (void)::shutdown(cast(m_handle), SHUT_WR);
+#endif
 }
 
 isize Connection::read(const std::span<char> into) {
@@ -557,7 +581,7 @@ bool Listener::listen(const Endpoint &at) {
   fill_sockaddr(at, address, size);
 
   if (::bind(s, reinterpret_cast<const sockaddr *>(&address), size) != 0 ||
-      ::listen(s, 16) != 0 || !set_non_blocking(s)) {
+      ::listen(s, 128) != 0 || !set_non_blocking(s)) {
     nx::loge("net: could not listen on {}", at.to_string().c_str());
     shut(widen(s));
     return false;
@@ -589,6 +613,39 @@ Connection Listener::accept() {
   (void)::setsockopt(taken, IPPROTO_TCP, TCP_NODELAY,
                      reinterpret_cast<const char *>(&on), sizeof(on));
   return Connection(widen(taken));
+}
+
+bool wait(const std::span<const Interest> interests, const u32 timeout_ms) {
+#if NX_HAS_WINDOWS_API || NX_PLATFORM_POSIX
+#if NX_HAS_WINDOWS_API
+  using Watched = WSAPOLLFD;
+#else
+  using Watched = pollfd;
+#endif
+  nx::small_vector<Watched, 16> watched;
+  watched.reserve(interests.size());
+  for (const Interest &each : interests) {
+    if (each.m_handle == NONE)
+      continue;
+    Watched one{};
+    one.fd = cast(each.m_handle);
+    one.events = nx::cast<short>((each.m_read ? POLLIN : 0) |
+                                 (each.m_write ? POLLOUT : 0));
+    watched.push_back(one);
+  }
+  if (!watched.empty()) {
+    const int timeout = nx::cast<int>(std::min<u32>(timeout_ms, INT_MAX));
+#if NX_HAS_WINDOWS_API
+    return ::WSAPoll(watched.data(), nx::cast<ULONG>(watched.size()), timeout) >
+           0;
+#else
+    return ::poll(watched.data(), nx::cast<nfds_t>(watched.size()), timeout) >
+           0;
+#endif
+  }
+#endif
+  nx::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+  return false;
 }
 
 UdpSocket::~UdpSocket() { shut(m_handle); }

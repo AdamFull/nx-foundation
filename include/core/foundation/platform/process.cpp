@@ -229,10 +229,11 @@ result<Outcome, Failure> run(const Options &options) {
     exited = exited || WaitForSingleObject(child.hProcess, 0) == WAIT_OBJECT_0;
     if (exited && broken)
       break;
-    if (os::ticks_ms() >= deadline) {
+    out.cancelled = options.cancel.stop_requested();
+    if (out.cancelled || os::ticks_ms() >= deadline) {
       TerminateJobObject(job, 1);
       WaitForSingleObject(child.hProcess, 2000);
-      out.timed_out = true;
+      out.timed_out = !out.cancelled;
       return out;
     }
     if (exited || broken)
@@ -340,11 +341,12 @@ result<Outcome, Failure> run(const Options &options) {
     exited = exited || waitpid(pid, &status, WNOHANG) == pid;
     if (exited && finished)
       break;
-    if (os::ticks_ms() >= deadline) {
+    out.cancelled = options.cancel.stop_requested();
+    if (out.cancelled || os::ticks_ms() >= deadline) {
       kill(-pid, SIGKILL);
       if (!exited)
         waitpid(pid, &status, 0);
-      out.timed_out = true;
+      out.timed_out = !out.cancelled;
       return out;
     }
   }
