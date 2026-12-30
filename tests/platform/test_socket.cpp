@@ -50,6 +50,29 @@ TEST_CASE("net: a listener takes the port the OS gave it") {
   CHECK(listener.port() == 0u);
 }
 
+TEST_CASE("net: a port is free again after its connections closed") {
+  net::Listener listener;
+  REQUIRE(listener.listen(0));
+  const u16 port = listener.port();
+  net::Connection near_end = net::Connection::connect(port);
+  REQUIRE(near_end.open());
+  net::Connection far_end = accept_soon(listener);
+  REQUIRE(far_end.open());
+
+  // The end that closes first is the one that keeps the port.
+  far_end.close();
+  near_end.close();
+  listener.close();
+  CHECK(listener.listen(port));
+}
+
+TEST_CASE("net: two listeners cannot hold one port") {
+  net::Listener first;
+  REQUIRE(first.listen(0));
+  net::Listener second;
+  CHECK_FALSE(second.listen(first.port()));
+}
+
 TEST_CASE("net: wait answers when a socket has something to do") {
   net::Listener listener;
   REQUIRE(listener.listen(0));

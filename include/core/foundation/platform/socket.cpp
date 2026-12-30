@@ -390,6 +390,17 @@ namespace {
 [[nodiscard]] native accept_socket(native) { return cast(NONE); }
 #endif
 
+// POSIX keeps the port of a closed connection for a minute, which would stop a
+// restarted program from listening. On Windows the option shares a live port.
+[[nodiscard]] bool reuse_port([[maybe_unused]] const native s) {
+#if NX_PLATFORM_POSIX
+  const int on = 1;
+  return ::setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0;
+#else
+  return true;
+#endif
+}
+
 }
 
 Connection Connection::connect(const u16 port) {
@@ -538,7 +549,8 @@ bool Listener::listen(const u16 port) {
   address.sin_port = ::htons(port);
   address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
 
-  if (::bind(s, reinterpret_cast<const sockaddr *>(&address),
+  if (!reuse_port(s) ||
+      ::bind(s, reinterpret_cast<const sockaddr *>(&address),
              sizeof(address)) != 0 ||
       ::listen(s, 1) != 0 || !set_non_blocking(s)) {
     nx::loge("net: could not listen on 127.0.0.1:{}", port);
@@ -580,7 +592,8 @@ bool Listener::listen(const Endpoint &at) {
   socklen_t size = 0;
   fill_sockaddr(at, address, size);
 
-  if (::bind(s, reinterpret_cast<const sockaddr *>(&address), size) != 0 ||
+  if (!reuse_port(s) ||
+      ::bind(s, reinterpret_cast<const sockaddr *>(&address), size) != 0 ||
       ::listen(s, 128) != 0 || !set_non_blocking(s)) {
     nx::loge("net: could not listen on {}", at.to_string().c_str());
     shut(widen(s));
