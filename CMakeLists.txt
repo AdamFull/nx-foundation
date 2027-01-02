@@ -189,6 +189,7 @@ set(NX_FOUNDATION_HEADERS
   threading/thread_pool.h
   threading/workload.h
 
+  platform/cpu.h
   platform/filesystem.h
   platform/windows_path.h
   platform/native_window.h
@@ -229,6 +230,7 @@ set(NX_FOUNDATION_SOURCES
   threading/thread.cpp
   threading/serial_queue.cpp
   threading/thread_pool.cpp
+  platform/cpu.cpp
   platform/filesystem.cpp
   platform/os.cpp
   platform/process.cpp
